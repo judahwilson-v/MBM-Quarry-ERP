@@ -131,17 +131,25 @@ export async function verifySchemaSync(prisma: PrismaClient) {
     throw new Error(`Schema Desync: Missing tables in SQLite database: ${missingTables.join(", ")}`);
   }
 
-  // Critical column invariant check
-  const wbCols = await prisma.$queryRawUnsafe<Array<{ name: string }>>(
-    `PRAGMA table_info("weighbridge_tickets")`
-  );
-  const wbColNames = wbCols.map((c) => c.name);
-  if (!wbColNames.includes("ticket_type")) {
-    console.error("==========================================");
-    console.error("FATAL COLUMN DESYNC DETECTED!");
-    console.error("weighbridge_tickets is missing the required 'ticket_type' column!");
-    console.error("==========================================");
-    throw new Error("Schema Desync: weighbridge_tickets.ticket_type column is missing");
+  // Check every mapped scalar column, not only a single known legacy repair.
+  // Prisma relation objects are not columns; their scalar foreign keys are.
+  const missingColumns: string[] = [];
+  for (const model of prismaModels) {
+    const tableName = model.dbName || model.name;
+    const quotedTable = tableName.replace(/"/g, '""');
+    const columns = await prisma.$queryRawUnsafe<Array<{ name: string }>>(
+      `PRAGMA table_info("${quotedTable}")`
+    );
+    const names = new Set(columns.map(column => column.name.toLowerCase()));
+    for (const field of model.fields) {
+      if (field.kind === "object") continue;
+      const columnName = field.dbName || field.name;
+      if (!names.has(columnName.toLowerCase())) missingColumns.push(`${tableName}.${columnName}`);
+    }
+  }
+  if (missingColumns.length > 0) {
+    console.error("[Bootstrap] Missing required mapped columns:", missingColumns.join(", "));
+    throw new Error(`Schema Desync: Missing columns in SQLite database: ${missingColumns.join(", ")}`);
   }
 
   console.log("[Bootstrap] Schema sync verified successfully. All Prisma models and critical columns match SQLite schema.");

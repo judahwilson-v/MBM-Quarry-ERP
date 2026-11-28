@@ -1,78 +1,89 @@
+---
+type: prd
+title: Owner Dashboard PRD
+tags:
+  - prd
+  - dashboard
+  - planning
+moc: "[[HOME]]"
+last_updated: "2026-11-26"
+---
+
 # Owner Dashboard Web App — Product Requirements Document (PRD)
 
-## 1. Overview
-The **MBM Owner Dashboard** is a standalone, read-only Next.js web application designed specifically for the quarry owner. It connects directly to the Supabase PostgreSQL database to provide real-time, high-level business insights from anywhere, on any device.
+> **Related**: [[REMEDIATION_PLAN_2026_11]] · [[ADR-006-identity-approval-bridge-and-repo-split]] · [[IDEAS]] · [[ADR-004-desktop-packaging]] · [[DATABASE_MAP]] · [[DECISION_LOG]]
 
-**Crucial Constraint:** This is a **separate repository/project** from the main MBM Quarry ERP (which is an offline-first Electron app). The dashboard must never write data to the database; it is strictly a read-only reporting tool.
+## 1. Overview & Live Deployment Status (Nov 2026)
+The **MBM Owner Dashboard** (`judahwilson-v/MBM-Owner-Dashboard`) is a standalone Next.js web application for the quarry owners (`JUDAH`, `VIJAI`, `AJAI`). It connects to Supabase PostgreSQL (`MBM1` / `slgkzhchczgvfhryejqu`) to provide operational visibility, mobile API feeds, and **Q2 owner change-request approvals**.
+
+**Architectural Revision (Nov 2026)**: Earlier drafts specified a "strictly read-only" portal with Email/Password login and a customer portal. That constraint is **superseded** on `repair/review-mbm-2026-11-10` (`7038ab0`):
+- **Operational data remains read-only** via `5` `website_*` `security_barrier` views (`security_invoker=false`) — the dashboard never writes directly to `outgoing_sales`, `day_books`, or `ledger_entries`.
+- **Q2 Approval Write-Back**: Owners can approve or reject desktop-submitted `ChangeRequest` edits/deletes via `/approvals` calling the Supabase RPC `submit_change_request_decision` (backed by `website_approval_requests`, `website_change_requests`, and `website_decision_intents`).
+- **Mobile Bearer API**: Provides `/api/owner/session` (`POST`/`DELETE`) and `/api/owner/dashboard` (`GET`) for the native Android client (`Mbm-android-app` V4).
+- **Customer Portal Closed**: `/customer/*` routes are closed (`/customer/dashboard` redirects to `/customer/login` displaying `"Customer portal not available"`).
+
+> [!WARNING]
+> **Current Production Gap (`cee3e40` vs `7038ab0`)**: As of **26 November 2026**, live `https://mbm-owner-dashboard.vercel.app` still serves **`main` @ `cee3e40`** (with `WS-01`–`WS-04` defects: `party_ledgers` typo, error->0 fallback, email login, unverified customer portal). Branch `repair/review-mbm-2026-11-10` (`7038ab0`) has auto-deploy disabled in `vercel.json` and is blocked from promotion until:
+> 1. Supabase `503 PGRST002` (Data API OFF since Nov 10 containment) is resolved (`[[REMEDIATION_PLAN_2026_11]]` `P1.2`).
+> 2. Owner Auth accounts (`VIJAI`, `AJAI`) and **3 active rows** in `public.website_approver_principals` (`JUDAH`, `VIJAI`, `AJAI`) are provisioned (`P1.4`).
+> 3. Vercel env var `MBM_OWNER_LOGIN_BINDINGS` is configured (`P5.2`).
+> 4. The 5 remaining minor code gaps on `7038ab0` (Section 6 below) are closed (`P5.1`).
+
+---
 
 ## 2. Objectives
-- Provide real-time visibility into the quarry's financial and operational health.
-- Ensure strict security (owner access only).
-- Deliver a mobile-first, responsive experience so it can be checked on a phone.
-- Monitor the health of the sync engine running at the quarry.
+- Provide accurate, fail-closed financial and operational visibility (`Asia/Kolkata` timezone, `BigInt` 2-decimal paise arithmetic, explicit `status: 'unavailable'` on errors — never silent `₹0` fallbacks).
+- Enforce strict owner-only authentication (`JUDAH`, `VIJAI`, `AJAI`) with zero service-role keys in Vercel runtime.
+- Provide the remote `/approvals` decision queue for desktop sale edits/deletes (`ChangeRequest` Q2 bridge).
+- Expose authenticated Bearer JSON endpoints (`/api/owner/session`, `/api/owner/dashboard`) so the Android app never embeds Supabase `ANON_KEY` or queries `rest/v1/*` tables directly (`ANDROID-ANON`).
+
+---
 
 ## 3. Tech Stack
-- **Framework:** Next.js 14 (App Router)
-- **Database Access:** Supabase SDK (`@supabase/ssr` and `@supabase/supabase-js`) or Prisma connected directly to the Supabase connection string.
-- **Styling:** Tailwind CSS + shadcn/ui
-- **Charting:** Recharts
-- **Hosting:** Vercel (recommended for seamless Next.js deployment)
+- **Framework**: Next.js (App Router, Server Components & Server Actions)
+- **Database & Auth**: Supabase SDK (`@supabase/ssr`, `@supabase/supabase-js`) using `NEXT_PUBLIC_SUPABASE_ANON_KEY` + user JWTs (no `SUPABASE_SERVICE_ROLE_KEY`)
+- **Styling**: Tailwind CSS + shadcn/ui
+- **Hosting**: Vercel (`https://mbm-owner-dashboard.vercel.app`)
 
-## 4. Authentication & Security
-- **Supabase Auth:** Email/Password login.
-- **Row Level Security (RLS):** Supabase RLS policies will ensure that even if the API is exposed, only authenticated users can read the data.
-- **Role:** Only specific, pre-approved email addresses (the owner) can register/login.
+---
 
-## 5. Core Features & Widgets
+## 4. Authentication, Security & Q2 Approval Architecture (`7038ab0`)
+- **Username Login (`JUDAH` / `VIJAI` / `AJAI`)**: Operators enter an owner username (`JUDAH`, `VIJAI`, `AJAI`) and password. Server logic resolves the bound email and `authUserId` from the `MBM_OWNER_LOGIN_BINDINGS` JSON environment variable, signs in via Supabase Auth, and validates an active row in `public.website_approver_principals`.
+- **Scoped Logout (`logout()`)**: Clears `sb-<project>-auth-token*` cookies cleanly on sign-out.
+- **No Base-Table Access (`9gz`–`9hr`)**: Under Nov 10 Supabase RLS hardening, owner JWTs can read ONLY the `5` `website_*` `security_barrier` views + `website_approval_requests` + own `website_approver_principals` row, and execute `submit_change_request_decision`. Direct `rest/v1/outgoing_sales` or `global_settings` access returns `401`/`403`.
+- **Mobile Bearer Endpoints**:
+  - `POST /api/owner/session`: Username/password login returning short-lived Bearer session metadata.
+  - `DELETE /api/owner/session`: Session revocation/sign-out.
+  - `GET /api/owner/dashboard`: Returns server-authoritative `Asia/Kolkata` metrics matching the web overview.
 
-### 5.1 Real-Time Sync Status (Header Widget)
-- **Last Sync Time:** Read from the `sync_state` table. Shows how fresh the data is (e.g., "Updated 2 mins ago").
-- **Status Indicator:** Green if synced within the last hour, Yellow if delayed, Red if failing or disconnected.
-- **Pending Changes:** Number of items waiting to sync (if available in cloud state).
+---
 
-### 5.2 Financial Overview (Top KPIs)
-- **Today's Sales (₹):** Sum of all `OutgoingSale` amounts for the current day.
-- **Monthly P/L (₹):** Revenue (Sales) minus Expenses (from the `Expense` table) for the current month.
-- **Cash Position (₹):** Current calculated balance of cash-in-hand based on `DayBookEntry` and `PartyPayment` records.
-- **Outstanding Receivables (₹):** Total of all negative balances across all `Party` accounts.
+## 5. Core Features & Data Contracts (`7038ab0`)
+- **5 `website_*` `security_barrier` Views (`security_invoker=false`)**: Bounded `20×500` pagination, `?q=` search filtering, canonical `day_books.business_date` bounds (`Asia/Kolkata`), and `BigInt` 2-decimal `moneySum` aggregation.
+- **Fail-Closed `unavailable` State**: Any Supabase timeout, `503 PGRST002`, or view error renders explicit `"Unavailable"` banners rather than `0.00`.
+- **Scope Disclaimers**: UI explicitly surfaces `"Latest 50 records only..."`, `"Not a profit calculation"`, and `"Cloud sync completeness is not verified here"`.
+- **Q2 Approvals (`/approvals`)**: Lists pending `website_approval_requests` (`recordFingerprint`, requested field deltas, requester `EMP1`/`EMP2`) and records `APPROVED` / `REJECTED` intents via `submit_change_request_decision`.
+- **Closed Customer Portal (`/customer/*`)**: Permanently disabled; redirects to `/customer/login` with `"Customer portal not available"`.
 
-### 5.3 Operational Metrics
-- **Vehicle Trips Today:** Count of `OutgoingSale` records for today.
-- **Production (Crusher Output):** Calculated from `InventoryTransaction` if tracked, or estimated via sales.
-- **Fuel Consumption:** Total diesel purchased/used today (from `FuelPurchase`).
+---
 
-### 5.4 Party Ledgers & Top Customers
-- **Top 5 Buyers:** List of buyers with the highest volume (tons) or revenue this month.
-- **Ledger Search:** A simple search bar to type a party name and see their current outstanding balance and last 5 transactions.
+## 6. Remaining Gaps on `7038ab0` (Before `main` Promotion — `P5.1`)
+1. **Identity Binding Check (`src/lib/approvals/identity.ts:7-10`)**: `websiteMembership()` queries `website_approver_principals` without also enforcing `ownerPrincipalAllows(user.id, membership)` against `MBM_OWNER_LOGIN_BINDINGS` (closing the gap between middleware and direct server-action calls).
+2. **Hardcoded `CFT` / `Tons` Labels**: `src/app/page.tsx:49`, `src/app/sales/page.tsx:52,83`, and `src/app/boulder/page.tsx:48,67` hardcode `"CFT"` / `"Tons"` instead of reading projected `unit` from the views (`CREATE OR REPLACE VIEW`).
+3. **JS Float Subtraction**: `src/app/page.tsx:23` computes `monthlyDifference = revenue - recordedExpenses` using JS floating-point arithmetic rather than `BigInt` 2-decimal paise subtraction.
+4. **Unused `ERP_TABLES.partyLedger` Constant**: `src/lib/erp-read-contract.ts:2` retains `'party_ledger'` even though no `website_party_ledger` view exists in `Q2` SQL and `9gz` blocks direct table access.
+5. **Stale Root `supabase_rls_setup.sql`**: Obsolete demo SQL (with `party_ledgers` typo and legacy phone login) remains at repo root and must be removed so it is never executed against `MBM1`.
 
-### 5.5 GST Summary
-- **Monthly GST Output:** Calculated GST based on taxable sales.
-- **GST Input (Optional):** If tracked via purchases.
+---
 
-### 5.6 Exports
-- Buttons to download simple CSV/Excel reports for:
-  - Monthly Sales
-  - Monthly Expenses
-  - Current Balances (All Parties)
-
-## 6. Architecture & Data Flow
+## 7. Architecture & Data Flow
 
 ```mermaid
 graph TD
-    A[Quarry PC (Electron ERP)] -->|Push Sync| B[(Supabase PostgreSQL)]
-    B -->|Read-Only Queries| C[Next.js Owner Dashboard]
-    C -->|Renders| D[Owner's Mobile Phone / Laptop]
+    A[Quarry PC: Electron ERP] -->|Push / Q2 Bridge| B[(Supabase MBM1 Postgres)]
+    B -->|5 website_* views + website_approval_requests| C[Owner Dashboard 7038ab0 on Vercel]
+    C -->|submit_change_request_decision RPC| B
+    B -->|website_claim_decision / ack| A
+    C <-->|/api/owner/session & /api/owner/dashboard| E[Android App V4]
+    C -->|Renders| D[Owners: JUDAH / VIJAI / AJAI]
 ```
-
-1. **Quarry ERP** creates a sale.
-2. **Sync Engine** pushes the sale to Supabase within ~10 seconds.
-3. **Owner Dashboard** fetches the latest data via Server Components.
-4. **Revalidation:** Dashboard pages should use Next.js `revalidate` (e.g., every 60 seconds) or Supabase Realtime to keep the UI fresh without killing the database.
-
-## 7. Implementation Milestones (Project 2)
-- **Phase P2.1:** Setup Next.js project, Tailwind, and Supabase Auth.
-- **Phase P2.2:** Build the Dashboard Layout and Sync Status header.
-- **Phase P2.3:** Implement Top KPIs (Sales, Expenses, Cash).
-- **Phase P2.4:** Implement Charts (Weekly sales trend).
-- **Phase P2.5:** Implement Party Ledger lookup and Exports.
-- **Phase P2.6:** Deploy to Vercel and test with real synced data.

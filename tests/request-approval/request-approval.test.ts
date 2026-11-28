@@ -812,6 +812,7 @@ describe("FULL73 approved monetary sale-edit apply", () => {
     // Inventory restored by the qty delta (10 -> 5).
     const stock = await prisma.inventoryStock.findUnique({ where: { materialName: matName.toUpperCase() } });
     expect(stock?.quantity).toBe(-5);
+    expect(stock?.unit).toBe("CFT");
 
     // Party ledger: corrected credit 0 -> no outstanding SALE debit.
     const party = await prisma.party.findFirst({ where: { partyName: `P71-${RUN}` } });
@@ -1021,4 +1022,33 @@ describe("FULL73 approved monetary sale-edit apply", () => {
     expect(await prisma.financialEvent.count({ where: { entityId: sid } })).toBe(3);
     expect((await prisma.ledgerEntry.findFirstOrThrow({ where: { entityId: sid } })).totalAmount).toBe(500);
   });
+  it("mixed-unit stock refuses an approved quantity correction without partial sale, financial or decision writes", async () => {
+    const m = await prisma.material.create({ data: { materialName: `UNIT-${RUN}`, ratePerCft: 50 } });
+    const created = await saveSale({ saleDate: DAY, vehicleNumber: `UNIT-${RUN}`, partyName: `UNIT-${RUN}`, materialId: m.id,
+      qty: 10, ratePerCft: 50, discountType: "fixed", discountValue: 0, cashPaid: 0, bankPaid: 0, gPayPaid: 0,
+      bookNumber: "1311", pageNumber: "1" }, undefined, workerToken);
+    expect(created.success).toBe(true);
+    if (!created.success) return;
+    const sid = created.data!.id;
+    // Deliberate isolated-fixture historical contamination, never a repair.
+    await prisma.inventoryStock.update({ where: { materialName: m.materialName.toUpperCase() }, data: { unit: "TONS" } });
+    const filed = await requestSaleFieldEdit({ saleId: sid, changes: { qty: 8 }, reason: "unit mismatch probe", idempotencyKey: key() }, workerToken);
+    expect(filed.success).toBe(true);
+    if (!filed.success) return;
+    const snapshot = async () => ({
+      sale: await prisma.outgoingSale.findUnique({ where: { id: sid } }),
+      stock: await prisma.inventoryStock.findUnique({ where: { materialName: m.materialName.toUpperCase() } }),
+      history: await prisma.inventoryTransaction.findMany({ where: { referenceId: sid }, orderBy: { id: "asc" } }),
+      events: await prisma.financialEvent.findMany({ where: { entityId: sid }, orderBy: { id: "asc" } }),
+      ledger: await prisma.ledgerEntry.findMany({ where: { entityId: sid }, orderBy: { id: "asc" } }),
+      request: await prisma.changeRequest.findUnique({ where: { id: filed.request.id } }),
+      audit: await prisma.auditLog.findMany({ where: { entityId: { in: [sid, filed.request.id] } }, orderBy: { id: "asc" } }),
+    });
+    const before = await snapshot();
+    const decided = await decideChangeRequest(filed.request.id, { approve: true }, principalToken);
+    expect(decided.success).toBe(false);
+    if (!decided.success) expect(decided.message).toContain("Inventory unit mismatch");
+    expect(await snapshot()).toEqual(before);
+  });
+
 });

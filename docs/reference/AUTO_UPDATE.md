@@ -1,88 +1,70 @@
+---
+type: reference
+title: Auto Update Configuration
+tags:
+  - auto-update
+  - electron
+  - deployment
+moc: "[[HOME]]"
+last_updated: "2026-11-26"
+---
+
 # MBM ERP Auto-Update Guide
 
-This guide explains how to release new updates to the Windows clients automatically. The MBM Quarry ERP is configured with a fully automated, background-updating pipeline using `electron-updater` and GitHub Releases.
+> **Related**: [[REMEDIATION_PLAN_2026_11]] · [[ADR-006-identity-approval-bridge-and-repo-split]] · [[DEPLOYMENT]] · [[RELEASE]] · [[ADR-004-desktop-packaging]] · [[WORKFLOW_RELEASE]]
+
+This guide documents how Windows desktop releases and automatic updates work for MBM Quarry ERP using `electron-updater` and GitHub Releases, plus the planned 4-stage `MBM-Quarry-ERP-updates` repository split.
 
 ## How It Works for Quarry Staff (The End User)
-1. Staff opens the MBM Quarry app from their Windows desktop shortcut.
-2. In the background, the app silently checks your GitHub Releases page for a newer version.
-3. If an update is available, a native Windows Notification ("MBM Quarry ERP Update Available") pops up, and the new `.exe` is downloaded entirely in the background so it doesn't interrupt their work.
-4. Once fully downloaded, another notification appears ("Update Ready to Install"), along with a dialog box asking if they want to "Restart & Update" or wait until "Later".
-5. Clicking "Restart & Update" closes the app, securely installs the new version, and restarts exactly where they left off. Their local database (`quarry.db`) and all settings are perfectly preserved.
+1. Staff opens **MBM Quarry V2** from the Windows desktop shortcut.
+2. In the background, `desktop/main.js` checks GitHub Releases via `electron-updater` (`autoDownload = false`, `autoInstallOnAppQuit = true`).
+3. If an update is available, the user can trigger download via IPC (`check-updates` -> `download-update`).
+4. Once downloaded, clicking **Restart & Update** (`install-update`) runs a pre-update `VACUUM INTO` database backup (`c881066` `FULL66`) to `Documents\MBM-Backups`, closes the app cleanly, installs the new NSIS build, and restarts with `%APPDATA%\MBM Quarry V2\quarry.db` preserved.
 
 ---
 
-## How to Release a New Version (For the Developer)
+## Preserved CI/CD Draft-First Release Contract (Do-Not-Touch Mechanism)
 
-When you have finished testing new code on your Mac and are ready to deploy it to the quarry:
+Windows production installers are built on GitHub Actions (`windows-latest` in `.github/workflows/release.yml`), **not** as macOS `.dmg` builds on a local Mac. Do **not** add the `portable` target to Windows builds in `package.json` (`build.win.target` must remain `nsis` x64 only so `.blockmap` delta patches upload reliably).
 
-### Step 1: Increment the Version Number
-Before building, you **must** increment the version number in your `package.json`. If you do not change the version number, the Windows clients will not detect an update.
+### Step 1: Bump Version & Push Tag
+Use the release scripts (`npm run release:patch | release:minor | release:major`) or bump `package.json` `"version"`, run `npm run prebuild`, commit, and push tag `vX.Y.Z`.
 
-Open `package.json` and change the version:
-```json
-// Example:
-"version": "1.0.0", // Change this to "1.0.1" or "1.1.0"
-```
+### Step 2: Draft-First Pipeline (`.github/workflows/release.yml:36-77` & `package.json:151-158`)
+1. `package.json` (`build.publish[0]`) sets `"releaseType": "draft"`.
+2. `.github/workflows/release.yml` deletes any stale release for `vX.Y.Z` and **pre-creates a Draft Release** (`gh release create ${{ github.ref_name }} --draft`).
+3. `npm run electron:publish` builds Next.js, runs `node scripts/validate-build.js`, and uploads assets (`latest.yml`, `MBM-Quarry-V2-Setup-X.Y.Z.exe`, `.blockmap`) into that existing draft release.
+4. Explicit `gh release upload ... *.blockmap --clobber` ensures the delta blockmap is attached.
+5. `gh release view` asserts `latest.yml` is present (failing the workflow if absent).
+6. `gh release edit ${{ github.ref_name }} --draft=false` atomically publishes the release.
 
-### Step 2: Ensure You Are Authenticated
-Because this publishes directly to GitHub, your terminal needs a valid GitHub Token exposed in your environment.
-In your terminal, set the token:
-```bash
-export GH_TOKEN="your_personal_access_token_here"
-```
-*(Note: You only need `repo` scopes for the token).*
+### Compulsory Release Assets
+1. `latest.yml` (update manifest)
+2. `MBM-Quarry-V2-Setup-X.Y.Z.exe` (NSIS x64 one-click installer)
+3. `MBM-Quarry-V2-Setup-X.Y.Z.exe.blockmap` (differential delta map)
 
-### Step 3: Run the Publish Command
-Run the single command that handles building, packaging, and publishing:
-```bash
-npm run electron:publish
-```
-This command will:
-1. Build the Next.js frontend.
-2. Package the Electron app into a `.dmg` and `.exe`.
-3. Create a Draft Release on your GitHub repository.
-4. Upload the installers directly to that release.
+> [!CAUTION]
+> **DO NOT** change `releaseType` from `"draft"` to `"release"` in `package.json`, and **DO NOT** remove the draft pre-creation step in `.github/workflows/release.yml`. Changing either re-introduces the parallel-upload race condition (`422` / `404 latest.yml` errors).
 
-### Step 4: Verify the 5 Compulsory Assets on GitHub
-Every release **must** contain exactly 5 assets on GitHub:
-1. **`latest.yml`** (Update manifest)
-2. **`MBM-Quarry-V2-Setup-X.Y.Z.exe`** (Installer)
-3. **`MBM-Quarry-V2-Setup-X.Y.Z.exe.blockmap`** (Differential chunk map for delta updates)
-4. **`Source code (zip)`**
-5. **`Source code (tar.gz)`**
+---
 
-> [!IMPORTANT]
-> The `.blockmap` file is mandatory for delta updates. It allows clients with slow/limited quarry internet to download only changed binary chunks instead of the entire 180MB package.
+## Planned 4-Stage `MBM-Quarry-ERP-updates` Public-Installer / Private-Code Split
 
-**The moment the release is published with all 5 assets, all Windows clients at the quarry will detect it on their next launch and begin the auto-update process.**
+Because `judahwilson-v/MBM-Quarry-ERP` is currently public (`v2.4.8` @ `72dbe5c`), the remediation plan (`[[REMEDIATION_PLAN_2026_11]]` `P7.2`–`P7.3` & `[[ADR-006-identity-approval-bridge-and-repo-split]]`) moves auto-update distribution to a dedicated public artifact-only repository while preserving `electron-updater` and `"releaseType": "draft"`:
+
+1. **Stage 1 — Prepare `MBM-Quarry-ERP-updates`**: Create public GitHub repo `judahwilson-v/MBM-Quarry-ERP-updates` containing only a minimal `README.md` (zero source code).
+2. **Stage 2 — Transition Dual-Publish Release (`v2.5.0`)**:
+   - Update `package.json:155` `build.publish[0].repo` to `"MBM-Quarry-ERP-updates"` (keeping `"releaseType": "draft"`).
+   - Remove the public `MBM-Quarry-ERP/blob/main/docs/CHANGELOG.md` link from `.github/workflows/release.yml:46` (inline release notes instead).
+   - Add scoped secret `UPDATES_REPO_TOKEN` in `MBM-Quarry-ERP` Actions and pass `--repo judahwilson-v/MBM-Quarry-ERP-updates` + `GH_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}` to every `gh release` / `electron:publish` step targeting the updates repo.
+   - Dual-attach `v2.5.0` once to `MBM-Quarry-ERP` (using `GITHUB_TOKEN`) so installed `v2.4.8` clients auto-update onto `v2.5.0` (whose `app-update.yml` points to `MBM-Quarry-ERP-updates`).
+3. **Stage 3 — Proof Update (`v2.5.1`)**: Remove the Stage 2 legacy dual-publish step from `release.yml`, ship `v2.5.1` strictly to `MBM-Quarry-ERP-updates`, and verify an installed `v2.5.0` Windows client auto-updates cleanly.
+4. **Stage 4 — Flip Source Repo Private**: Switch `judahwilson-v/MBM-Quarry-ERP` visibility from `public` to `private` in GitHub Settings.
 
 ---
 
 ## Troubleshooting
 
-### Q: I receive a "Cannot find latest.yml... HttpError: 404" error or a "HTTP 422: Validation Failed Release.tag_name already exists" error.
-
-**Root Cause**: Previously, `electron-builder` was configured with `releaseType: "release"` in `package.json`. Because `electron-builder` uploads multiple assets (`latest.yml`, the `.exe`, and the `.blockmap`) concurrently in parallel threads, multiple threads would query GitHub at the exact same millisecond, see that no release existed yet, and **all of them would try to create a release simultaneously**. This race condition caused GitHub to create duplicate releases for the same tag, splitting the assets between them and causing subsequent CI steps to crash with 422 errors.
-
-**The Fix (applied in v2.4.3)**: The CI pipeline (`.github/workflows/release.yml`) now guarantees an atomic, race-free deployment by:
-1. Setting `releaseType: "draft"` in `package.json`.
-2. **Pre-creating a Draft Release** (`gh release create --draft`) before `electron-builder` runs.
-3. Letting `electron-builder` sequentially upload all assets (`latest.yml`, `.exe`, `.blockmap`) to the *already existing* draft release.
-4. Publishing the draft release (`--draft=false`) only after all assets are confirmed uploaded.
-
-> [!CAUTION]
-> **DO NOT** change `releaseType` to `"release"` in `package.json`, and **DO NOT** remove the draft pre-creation step in the CI pipeline. Reverting these will re-introduce the race condition and break the auto-updater pipeline.
-
-**If a deployment breaks (emergency manual fix)**:
-1. Go to GitHub → Releases → delete any broken, empty, or duplicate releases for the tag.
-2. Re-run the GitHub Actions workflow, or manually create a draft release for the tag and run `npm run electron:publish` locally.
-3. Verify all 5 assets are present, then publish the release.
-
-### Q: I published a release, but the client isn't updating.
-- **Check the Version**: Did you actually increment the `"version"` in `package.json` before running the publish command?
-- **Check the GitHub Release**: Is the release marked as a "Draft" or "Pre-release"? `electron-updater` only pulls from stable published releases.
-- **Check the Network**: Ensure the Windows machine has an active internet connection to reach GitHub.
-
-### Q: `npm run electron:publish` fails with a GitHub error.
-- **Check your Token**: Ensure your `GH_TOKEN` environment variable is set in the terminal where you are running the command. If using VS Code, you may need to restart the terminal after exporting the token in your `.zshrc`.
-- **Check for existing release**: If you see `422 "already_exists"`, delete the existing release for that tag on GitHub, then retry.
+- **Cannot find `latest.yml` (`404`) / `422 already_exists`**: Ensure `package.json` uses `"releaseType": "draft"` and delete any broken partial/draft release for that tag before re-running the tag workflow.
+- **Client isn't updating**: Verify `"version"` in `package.json` was bumped, the GitHub release is published (not left in Draft), `latest.yml` is attached, and `app-update.yml` inside the installed `resources/` directory points to the active release repository.
+- **Dual-repo CI permissions error**: Confirm `gh release` commands targeting `MBM-Quarry-ERP-updates` explicitly include `--repo judahwilson-v/MBM-Quarry-ERP-updates` and `GH_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}` (default `GITHUB_TOKEN` only scopes to the caller repository).

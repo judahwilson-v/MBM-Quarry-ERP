@@ -12,8 +12,12 @@ it("change request actions exist with the control boundary", () => {
   expect(src).toContain("requireControlActor");
   expect(src).toContain("requireActor");
   expect(src).toContain("idempotencyKey");
-  expect(src).toContain("CONFLICT");
-  expect(src).toMatch(/cannot approve or reject your own request/);
+  // Decision logic moved behind the action facade; pin both the forwarding
+  // boundary and the actual guard, rather than searching the old file only.
+  expect(src).toContain("decideChangeRequestAsVerifiedActor");
+  const decision = readFileSync("src/lib/domain/change-requests/decision-service.ts", "utf8");
+  expect(decision).toContain("CONFLICT");
+  expect(decision).toMatch(/cannot approve or reject your own request/);
 });
 
 it("change_requests table is a local-only migration-007 model", () => {

@@ -1,10 +1,10 @@
 ---
 schema_version: 2
 project: "MBM Quarry ERP"
-project_version: "2.4.7"
+project_version: "2.4.8"
 stack: "Next.js 14 + Prisma/SQLite + Electron + Supabase"
-last_updated: "2026-08-28 08:15:00"
-total_docs: 29
+last_updated: "2026-11-26"
+total_docs: 35
 ---
 
 # AI_INDEX.md — Project Memory Entry Point
@@ -15,11 +15,11 @@ total_docs: 29
 
 ## Quick Context
 
-**MBM Quarry ERP** is an offline-first desktop ERP for quarry management.
-- **Stack**: Next.js 14 (App Router) + Prisma + SQLite + Electron + Supabase (cloud sync)
-- **Version**: v2.4.0 (Stable, field-tested)
-- **State**: All systems operational. See `handoff/AI_HANDOFF.md` for current status.
-- **Database**: 3 sources of truth — `prisma/schema.prisma`, `src/lib/bootstrap.ts`, Supabase SQL.
+**MBM Quarry ERP** is an offline-first desktop ERP for quarry management (`MBM Quarry V2`), paired with Supabase (`MBM1`), a separate Vercel Owner Dashboard (`MBM-Owner-Dashboard`), and a deferred Android client (`Mbm-android-app`).
+- **Stack**: Next.js 14 (App Router) + Prisma/SQLite + Electron + Supabase (cloud sync & Q2 approval bridge)
+- **Published Release**: `v2.4.8` (`72dbe5c` on public `main`); local uncommitted `v2.4.9` (failing `tests/sync-completeness.test.ts:30`); GitHub review branch `repair/review-mbm-2026-11-10` @ `c881066` (last code commit `61ad321`); unpublished Nov 13 ZIP & Nov 16 11-file candidate
+- **State**: **PAUSED / REMEDIATION_REQUIRED** (Supabase `503 PGRST002`, Windows packaging break on `c881066`, `MBM-Owner-Dashboard` `7038ab0` undeployed, Drive `BusinessPrivate` public inheritance, 14 tracked blockers). See [AI_HANDOFF.md](handoff/AI_HANDOFF.md) and [REMEDIATION_PLAN_2026_11.md](REMEDIATION_PLAN_2026_11.md).
+- **Database**: `prisma/schema.prisma` + `src/lib/migrations/` (`001`–`008`+) & `src/lib/bootstrap.ts` + `supabase/migrations/` (subject to `GEMINI.md` additive-only rules).
 
 ---
 
@@ -38,7 +38,7 @@ Pick the workflow that matches your current task. Each guide tells you exactly w
 
 ## 📋 File Registry
 
-Every documentation file in the project, its purpose, and when to read it.
+Every active core documentation file in the project, its purpose, and when to read it.
 
 ### Layer 0 — Always Read
 | File | Purpose |
@@ -50,32 +50,33 @@ Every documentation file in the project, its purpose, and when to read it.
 ### Layer 1 — Read Based on Task
 | File | Purpose | Read When |
 |:-----|:--------|:----------|
-| [AI_HANDOFF.md](handoff/AI_HANDOFF.md) | Current project version, status, blockers | Starting any task |
-| [codex_phase_delegation_plan.md](archive/codex_phase_delegation_plan.md) | Phased Database & Sync Overhaul Plan (All Phases 0-6 Completed & Verified) | Database, migration & sync overhaul reference |
-| [SYSTEM_BLUEPRINT.md](architecture/SYSTEM_BLUEPRINT.md) | Architecture, folder structure, runtime stack | Touching architecture |
+| [AI_HANDOFF.md](handoff/AI_HANDOFF.md) | Current project version, snapshot divergence, 14 active blockers | Starting any task |
+| [REMEDIATION_PLAN_2026_11.md](REMEDIATION_PLAN_2026_11.md) | Order-wise November 2026 remediation blueprint (`R4`/`R5`/`P0`–`P8`) | Executing or planning any remediation |
+| [SYSTEM_BLUEPRINT.md](architecture/SYSTEM_BLUEPRINT.md) | Architecture, ecosystem topology, folder structure, runtime stack | Touching architecture |
 | [MODULE_INDEX.md](reference/MODULE_INDEX.md) | Which module owns which files | Finding code locations |
 | [VARIABLE_MAP.md](reference/VARIABLE_MAP.md) | Canonical field names (camelCase ↔ snake_case) | Creating/renaming fields |
-| [KNOWN_BUGS.md](reference/KNOWN_BUGS.md) | Active bugs and resolved postmortems | Debugging |
+| [KNOWN_BUGS.md](reference/KNOWN_BUGS.md) | Active bugs (`ISS-01`–`12`, `F03`–`F14`, `T21`, `WS-01`–`04`, `ANDROID-ANON`) & postmortems | Debugging |
 | [glossary.md](domain/glossary.md) | Authoritative domain terminology & invariants | Understanding business terms |
 | [TASK_CONTRACT_TEMPLATE.md](workflows/TASK_CONTRACT_TEMPLATE.md) | Standardized task prompt template | Starting any implementation task |
 
 ### Layer 2 — Read When Specifically Needed
 | File | Purpose | Read When |
 |:-----|:--------|:----------|
-| [DATABASE_MAP.md](database/DATABASE_MAP.md) | Full schema, all tables, migration strategy | Any database change |
+| [DATABASE_MAP.md](database/DATABASE_MAP.md) | Full SQLite + Supabase schema, `001`–`008`+ migrations, `9gz`–`9hr` state | Any database change |
 | [FINANCIAL_EVENT_ARCHITECTURE.md](architecture/FINANCIAL_EVENT_ARCHITECTURE.md) | Event sourcing, immutable facts, projections | Touching financial logic |
-| [BUSINESS_RULES.md](reference/BUSINESS_RULES.md) | Quarry domain rules (CFT, GST, credit) | Business logic changes |
-| [ENGINEERING_RULES.md](reference/ENGINEERING_RULES.md) | Code standards, patterns, conventions | Writing new code |
-| [DECISION_LOG.md](decisions/DECISION_LOG.md) | Quick-reference index of all decisions | Questioning "why was it done this way?" |
-| [ADR-001 to ADR-005](decisions/) | Modular architecture decision records | Deep-diving a specific decision |
+| [BUSINESS_RULES.md](reference/BUSINESS_RULES.md) | Quarry domain rules (CFT/TONS, GST, credit, approvals, open R5 gates) | Business logic changes |
+| [ENGINEERING_RULES.md](reference/ENGINEERING_RULES.md) | Code standards, test/CI entrypoints, `GEMINI.md` rules, conventions | Writing new code |
+| [DECISION_LOG.md](decisions/DECISION_LOG.md) | Quick-reference index of all decisions (`D-001`–`D-025`) | Questioning "why was it done this way?" |
+| [ADR-001 to ADR-005](decisions/) | Core modular architecture decision records | Deep-diving a specific decision |
+| [ADR-006-identity-approval-bridge-and-repo-split.md](decisions/ADR-006-identity-approval-bridge-and-repo-split.md) | Scrypt worker/owner identity, Q2 approval bridge, DPAPI & 4-stage repo split | Security, auth, approvals, or release split |
 | [CHANGELOG.md](CHANGELOG.md) | Version history, what changed when | Updating release notes |
 | [MAINTAINERS.md](reference/MAINTAINERS.md) | Who owns what, contact info | Coordination |
 | [IDEAS.md](reference/IDEAS.md) | Unconfirmed feature ideas | Feature planning |
-| [DEPLOYMENT.md](reference/DEPLOYMENT.md) | Packaging, release, update workflow | Shipping a release |
-| [AUTO_UPDATE.md](reference/AUTO_UPDATE.md) | Electron auto-updater setup | Auto-update changes |
+| [DEPLOYMENT.md](reference/DEPLOYMENT.md) | Packaging, Windows setup, Supabase migrations & `9gz`–`9hr` | Shipping a release |
+| [AUTO_UPDATE.md](reference/AUTO_UPDATE.md) | Electron auto-updater setup & `MBM-Quarry-ERP-updates` split | Auto-update changes |
 | [RELEASE.md](reference/RELEASE.md) | Release process checklist | Shipping a release |
 | [RELEASE_NOTES.md](reference/RELEASE_NOTES.md) | User-facing release notes | Shipping a release |
-| [OWNER_DASHBOARD_PRD.md](reference/OWNER_DASHBOARD_PRD.md) | Owner dashboard product requirements | Dashboard work |
+| [OWNER_DASHBOARD_PRD.md](reference/OWNER_DASHBOARD_PRD.md) | Owner dashboard product requirements (`cee3e40` vs `7038ab0`) | Dashboard work |
 | [QUARRY_FIELD_NOTES.md](reference/QUARRY_FIELD_NOTES.md) | Real-world quarry observations | Understanding domain |
 | [AI_PROGRESS_TEMPLATE.md](handoff/AI_PROGRESS_TEMPLATE.md) | Template for long-running task checkpoints | Multi-session tasks |
 | [AI_SKILLS.md](reference/AI_SKILLS.md) | Active Antigravity AI tools and plugins | Tool configuration / tool errors |
@@ -92,14 +93,14 @@ Every documentation file in the project, its purpose, and when to read it.
 ### Audit
 | File | Purpose |
 |:-----|:--------|
-| [MASTER_CODEBASE_AUDIT_REPORT.md](audit/current/MASTER_CODEBASE_AUDIT_REPORT.md) | Latest comprehensive codebase audit |
+| [MASTER_CODEBASE_AUDIT_REPORT.md](audit/current/MASTER_CODEBASE_AUDIT_REPORT.md) | Historical comprehensive codebase audit (`2026-08-05`) |
 
 ---
 
 ## 📐 Rules (Quick Reference)
 
 ### Search Priority
-1. This file (AI_INDEX.md)
+1. This file (`AI_INDEX.md`)
 2. Relevant linked docs from the registry above
 3. Repository search (for specific implementation details only)
 4. Full repository crawl (ONLY if explicitly requested by user)
@@ -120,10 +121,10 @@ Every documentation file in the project, its purpose, and when to read it.
 - Do NOT update docs for: formatting, comments, refactoring, CSS, typo fixes
 - See `AI_POLICY.md` for full rules
 
-### Database Changes — MANDATORY PROTOCOL
-Every DB change MUST update ALL of:
-1. `prisma/schema.prisma`
-2. `src/lib/bootstrap.ts` (raw SQLite DDL)
-3. Supabase migration SQL
-4. `prisma/seed.ts` (if needed)
+### Database Changes — MANDATORY PROTOCOL (`GEMINI.md` Compliant)
+Every additive DB change MUST preserve existing models/columns/data (`GEMINI.md`) and update ALL of:
+1. `prisma/schema.prisma` (additive only)
+2. `src/lib/migrations/` (`ALL_MIGRATIONS` additive SQLite migration + `src/lib/bootstrap.ts` DDL check)
+3. `supabase/migrations/` (PostgreSQL parity migration honoring `9gz`–`9hr` RLS)
+4. `supabase/release-manifest.json` (`npm run prebuild && npm run phase2:manifest`)
 5. Sync engine (`src/lib/sync/`) if table is synced

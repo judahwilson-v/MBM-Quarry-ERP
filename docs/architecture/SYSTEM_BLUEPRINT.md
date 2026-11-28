@@ -1,79 +1,109 @@
-# MBM Quarry ERP — Architecture
+---
+type: architecture
+title: MBM Quarry ERP — System Blueprint
+moc: "[[HOME]]"
+last_updated: "2026-11-26"
+---
 
-## Runtime Stack
-- **Frontend & API**: Next.js 14 (App Router, RSC)
-- **Database**: SQLite via Prisma ORM (`prisma/dev.db` in dev, `%APPDATA%/mbm-quarry-erp/quarry.db` in production)
-- **Desktop Shell**: Electron (wraps the Next.js standalone server)
-- **Cloud Sync**: Supabase (secondary, offline-first queue)
+# MBM Quarry ERP — System Blueprint
+
+> **Status (26 Nov 2026)**: Ecosystem remediation in progress under [[REMEDIATION_PLAN_2026_11]]. See [[AI_HANDOFF]] for live blockers and snapshot divergence.
+
+## Runtime Stack & Ecosystem Topology
+
+- **Desktop ERP Frontend & Local API**: Next.js 14 (App Router, RSC, Server Actions under `src/app/actions/`)
+- **Primary Database**: SQLite via Prisma ORM (`prisma/local.db` in dev; `app.getPath("userData")/quarry.db` -> `%APPDATA%\MBM Quarry V2\quarry.db` in production)
+- **Desktop Shell**: Electron (`desktop/main.js` per `package.json: "main": "desktop/main.js"`) wrapping Next.js standalone server + `electron-updater` (`releaseType: "draft"`)
+- **Cloud Sync & Auth Backend**: Supabase (`MBM1` / `slgkzhchczgvfhryejqu` — currently **`503 PGRST002`** awaiting Dashboard Data API verification; hardened on 10 Nov 2026 via `9gz`–`9hr` to 36 RLS tables / 6 views / 5 RPCs)
+- **Owner Dashboard (`MBM-Owner-Dashboard`)**: Separate Next.js web application on Vercel (`cee3e40` live with `WS-01`–`WS-04` defects; `repair/review-mbm-2026-11-10` @ `7038ab0` adds username login `JUDAH`/`VIJAI`/`AJAI`, 5 `security_barrier` `website_*` views, Q2 `/approvals`, and `/api/owner/*`, not yet deployed)
+- **Android Mobile Client (`Mbm-android-app`)**: Public `main` @ `8bb150d1` (`ANDROID-ANON` hardcoded `ANON_KEY`, deferred); private Nov 10 V4 archive targets `/api/owner/session` & `/api/owner/dashboard` (`Phase 8`, post-launch)
+
+---
 
 ## Source Layout & Folder Structure
 
-*   **desktop/**: Contains the Electron wrapper code (e.g., `main.js`). Responsible for launching the Next.js server locally, managing application window lifecycle, handling database file operations, and managing database persistence/fallback operations (like the Factory Reset fallback).
-*   **prisma/**: Contains the Prisma schema (`schema.prisma`), migrations, seed scripts (`seed.ts`), and development/bundled local SQLite database files (`dev.db`).
-*   **scripts/**: Utility and build-time tooling scripts (e.g., manual database migration script `migrate.js`, version stamping `stamp-version.js`).
-*   **src/**: The core Next.js application codebase.
-    *   **src/app/**: Next.js 14 App Router definitions, routes, pages, RSCs, layouts, and server action endpoints (`src/app/actions/`).
-        *   **src/app/settings/**: Contains unified diagnostic, sync, backup, and log view tabs nested within `layout.tsx`.
-    *   **src/components/**: Reusable React components (UI elements, domain module forms, layout shells).
-    *   **src/lib/**: Core business logic, database access, utilities, and background cloud sync engine.
-        *   **src/lib/domain/**: Domain-driven service modules (e.g., inventory, daybook, ledger) isolating business rules from UI components.
-        *   **src/lib/bootstrap.ts**: Raw SQLite schema initialization, table migrations, and fallback setups.
-        *   **src/lib/prisma.ts**: Prisma client instantiation and database connections.
-        *   **src/lib/sales-engine.ts**: Business engine for pricing, GST, rate calculations, and invoice totals.
-        *   **src/lib/offline-actions.ts**: Core server actions for local database operations.
-*   **main.js**: Electron main process entry point handling server spawning and IPC.
-*   **package.json**: Defines project dependencies, Next.js standalone build scripts, and electron-builder packaging configurations.
-*   **docs/**: Master system documentation, business rules, architectural specs, and ADR logs.
+* **`desktop/`**: Electron main/preload wrapper (`desktop/main.js`, `desktop/preload.js`). Launches the Next.js standalone server, manages window/splash lifecycle, `electron-updater` IPC, `VACUUM INTO` backups (`/api/database/backup-snapshot`), and Factory Reset recovery. *(Root `main.js` is legacy/unused by `package.json` and flagged for retirement/cleanup.)*
+* **`prisma/`**: Prisma schema (`schema.prisma`), seed helpers (`seed.ts`), and local dev SQLite DB (`local.db` — excluded from git & `extraResources` on `c881066`/`86931b0+`).
+* **`scripts/`**: Build, codegen, and verification tooling (`stamp-version.js`, `generate-sync-map.js`, `generate-bootstrap-ddl.js`, `generate-pg-schema.js`, `generate-supabase-sql.js`, `generate-release-manifest.js`, `validate-build.js`, `after-pack.js`, `test-phase1..7*.ts`).
+* **`src/`**: Core Next.js 14 application codebase:
+  * **`src/app/`**: App Router pages, layouts (`src/app/settings/layout.tsx`), API routes (`src/app/api/database/*`, retired `/api/test-sync`, `/api/test` awaiting `410` retirement), and Server Actions (`src/app/actions/` — `sales.ts`, `purchases.ts`, `expenses.ts`, `fuel.ts`, `credits.ts`, `employees.ts`, `weighbridge.ts`, `daybook_offline.ts`, `settings.ts`, `sync.ts`, `admin.ts`, `auth.ts`, `users.ts`). *(Note: `src/lib/offline-actions.ts` does not exist; server mutations live in `src/app/actions/`.)*
+  * **`src/components/`**: React UI components (`src/components/modules/`, `src/components/ui/`, `src/components/app-shell.tsx`).
+  * **`src/lib/`**: Core business logic, database access, identity, sync, and cloud bridges:
+    * **`src/lib/migrations/`**: Versioned migration runner (`index.ts`, `runner.ts`, `definitions/001`–`005` on `main`, `001`–`008` on `c881066`, planned `009+`). *(Replaces legacy `src/lib/migrations.ts` references.)*
+    * **`src/lib/bootstrap.ts`**: Startup `initializeDatabase()`, `verifySchemaSync()` (upgraded in Nov 13/16 candidates to check all 38 models / 382 scalar columns), and clean-start materials (`defaultParties`/`Vehicles`/`Employees`/`Suppliers` emptied on `c881066`).
+    * **`src/lib/prisma.ts`**: Singleton Prisma client & `ensureDatabase()` (requires `PRAGMA journal_mode = WAL`, `busy_timeout = 5000`, and `?connection_limit=1` in `P2.3`).
+    * **`src/lib/domain/`**: Domain services (`inventory/`, `daybook/`, `ledger/`, `financial-events/`, `reports/`, `dashboard/`, plus `change-requests/decision-service.ts` on `c881066`).
+    * **`src/lib/identity/`** *(on `c881066`)*: Scrypt `AppUser`/`AuthSession` auth (`service.ts`, `control.ts`).
+    * **`src/lib/website/`** *(on `c881066`)*: Q2 approval transport & bridge (`provider-adapter.ts`, `decision-bridge.ts`, currently unwired until `P6.1`).
+    * **`src/lib/sync/`**: Cloud sync engine (`sync-service.ts`, `sync-config.ts`, `outbox.ts`, `delivery-gate.ts`, `cutover-manifest.ts`, `staged-restore.ts`, `legacy-pending.ts`, `reconnect-delivery.ts`, `sync-lease.ts`).
+    * **`src/lib/sales-engine.ts`**: Pricing, discount, and GST calculation engine (`F11` 5% GST gate).
+* **`supabase/`**: PostgreSQL parity migrations (`supabase/migrations/`), `release-manifest.json`, and `schema-contract-deviations.json`.
+* **`docs/`**: Master system documentation, [[REMEDIATION_PLAN_2026_11]], [[DATABASE_MAP]], [[BUSINESS_RULES]], [[ENGINEERING_RULES]], and ADRs.
 
-## Data Flow
+---
+
+## Ecosystem Data Flow & Cloud Security Boundary
+
 ```mermaid
 graph TD
-    A["Client Component"] -->|calls| B["Server Action (src/app/actions/)"]
-    B -->|validates| C["Domain Service / Business Engine"]
-    C -->|atomic $transaction| D["Local SQLite Mutation + Outbox Event"]
-    D -->|persisted to| E["SQLite (quarry.db)"]
-    D -->|enqueues| F["sync_outbox_events (ACID)"]
-    F -->|delivered via withSyncLease| G["Supabase RPC (apply_outbox_event)"]
-    G -->|idempotently ingested into| H["Cloud Postgres (sync_event_inbox)"]
+    subgraph Desktop["Desktop ERP (Electron + Next.js Standalone)"]
+        UI["Client Components (src/components/)"] -->|sessionToken| SA["Server Actions (src/app/actions/)"]
+        SA -->|auth & domain rules| DOM["Domain Services (src/lib/domain/)"]
+        DOM -->|"$transaction"| DB["SQLite (%APPDATA%/MBM Quarry V2/quarry.db)"]
+        DB -->|"F09: currently 'legacy' default (5 MIGRATED / 24 DEFERRED)"| SYNC["Sync Engine (sync-service.ts / outbox.ts)"]
+        DB -->|PENDING ChangeRequest| BRIDGE["Q2 Bridge (decision-bridge.ts - unwired till P6.1)"]
+    end
+
+    subgraph Cloud["Supabase MBM1 (36 RLS Tables · 6 Views · 5 RPCs · Currently 503 PGRST002)"]
+        SYNC -->|"JWT: mbm-desktop-sync@mbm.invalid (31-table allowlist)"| SUPA["Postgres Tables + apply_outbox_event (INVOKER)"]
+        BRIDGE -->|"website_change_requests / claim & ack RPCs"| Q2["Q2 Approval Tables & website_decision_intents"]
+        SUPA --> VIEWS["5 website_* security_barrier Views + website_approval_requests"]
+    end
+
+    subgraph Remote["Remote Owner Surfaces"]
+        VIEWS --> DASH["MBM-Owner-Dashboard (Vercel: cee3e40 live -> 7038ab0+ target)"]
+        Q2 <-->|"submit_change_request_decision (JUDAH/VIJAI/AJAI)"| DASH
+        DASH -->|"/api/owner/session & /api/owner/dashboard"| AND["Mbm-android-app (8bb150d1 ANDROID-ANON deferred -> V4 Phase 8)"]
+    end
 ```
 
-## Financial Event Invariants
-- Facts (Domain Events, Financial Events) are **immutable**.
-- Ledger, Day Book, Reports, and Dashboard are **rebuildable projections**.
-- Corrections never edit prior events — they create new `SALE_CORRECTED` / `SALE_VOIDED` events.
-- See `docs/architecture/FINANCIAL_EVENT_ARCHITECTURE.md` for the full reference.
+### Active Delivery Mode & Cloud Boundary Notes (`F09`, `9gz`–`9hr`)
+1. **Outbox vs Legacy Active Mode (`F09`)**: Although `cutover-manifest.ts` marks 5 models `MIGRATED` (`Party`, `Material`, `Employee`, `GlobalSettings`, `Vehicle`) and 24 `DEFERRED`, `delivery-gate.ts` holds an in-memory `{}` map with zero production callers to `setDeliveryMode()`. **All 29 models actively run in `"legacy"` mode**, keeping `sync_outbox_events` safely parked until `P6.3` verification.
+2. **Cloud Boundary (`503 PGRST002` & `9gz`–`9hr`)**: Supabase `anon` has **zero** table/view/RPC grants across all 36 RLS-enabled tables. Desktop sync runs strictly as `mbm-desktop-sync@mbm.invalid` (`b255ddd9-244b-46b7-a34e-dcbd0d5066d9`), while Owner Dashboard reads only `security_barrier` `website_*` views as `JUDAH`/`VIJAI`/`AJAI`. Live REST calls remain blocked by `503 PGRST002` until `P1.2`.
+3. **Mobile Client Boundary (`ANDROID-ANON`)**: Public `Mbm-android-app @ 8bb150d1` bypasses the Owner Dashboard and embeds `ANON_KEY` for direct `rest/v1/*` GETs (now blocked by `9gz` RLS + Data API OFF). Android is deferred to Stage 2 (`Phase 8`) to adopt the V4 `/api/owner/*` Bearer contract.
 
-## Core Invariants
-1. Business logic belongs in domain services, never in UI components.
-2. Offline operation must always remain functional — SQLite is the primary source of truth.
-3. Every local mutation must atomically record an outbox event in the same transaction.
-4. Cloud sync is strictly idempotent; retry attempts never duplicate data or rename records.
-5. Projections are disposable and rebuildable from the event stream.
-6. Restores must run via isolated staging databases (`.stage.db`) with pre-restore `.bak` backups.
+---
 
-## Electron Data Persistence & Migrations
-- App code (in `Program Files` / `.app`) is fully decoupled from app data (`%APPDATA%/quarry.db`).
-- On app launch, `src/lib/migrations.ts` runs deterministic versioned migrations (`schema_migrations`), ensuring seamless forward-compatible database upgrades.
-- App upgrades **never** overwrite business data.
+## Financial Event Invariants & Core Rules
+- Facts (`FinancialEvent`) are intended to be **immutable** (`F04` requires converting direct `expenses.ts`/`fuel.ts` mutations to compensating events and adding `actor` attribution in `P3.5`).
+- Ledger, Day Book, Reports, and Dashboard are **rebuildable projections** (using `business-date.ts` `Asia/Kolkata` keys and integer-paise arithmetic).
+- Corrections never edit prior events — sale edits append `SALE_CORRECTED` (`supersedesEventId`) via `ChangeRequest` (`007`–`008`); approved `DELETE` voids await additive `009_*` implementation (`F06`, `R5-03`).
+- Offline operation must always remain functional — SQLite is the primary source of truth (`D-001`).
+- Restores must run via isolated staging databases (`.stage.db`) with pre-restore `.bak` backups (`staged-restore.ts`), and desktop backups use WAL-safe `VACUUM INTO` (`FULL66`).
+
+---
 
 ## Related Docs
-- `docs/reference/DEPLOYMENT.md` — packaging, release and update workflow
-- `docs/database/DATABASE_MAP.md` — database schema and migration architecture
-- `docs/architecture/FINANCIAL_EVENT_ARCHITECTURE.md` — full event system reference
-- `docs/reference/BUSINESS_RULES.md` — quarry-specific business rules
-- `docs/decisions/DECISION_LOG.md` — long-lived architecture decisions
+- [[REMEDIATION_PLAN_2026_11]] — comprehensive November 2026 remediation & release-readiness blueprint
+- [[DATABASE_MAP]] — SQLite + Supabase schema, `001`–`008` migrations, and `9gz`–`9hr` cloud state
+- [[FINANCIAL_EVENT_ARCHITECTURE]] — financial event system reference
+- [[BUSINESS_RULES]] — quarry-specific business rules & confirmed accounting invariants
+- [[DECISION_LOG]] & [[ADR-006-identity-approval-bridge-and-repo-split]] — architecture decisions
+- [[DEPLOYMENT]] & [[AUTO_UPDATE]] — Windows NSIS packaging, DPAPI credentials, and `MBM-Quarry-ERP-updates` split
 
-## 🚨 MANDATORY DATABASE CHANGE PROTOCOL
+---
 
-This project uses a unified, versioned migration runner for SQLite and deterministic schema generation:
-1. `prisma/schema.prisma` (Primary schema contract)
-2. `src/lib/migrations.ts` (Deterministic SQLite DDL migrations v1...vN)
-3. `supabase/migrations/` (PostgreSQL parity migrations & RPC functions)
+## 🚨 MANDATORY DATABASE CHANGE PROTOCOL (`GEMINI.md` Compliant)
+
+This project uses a unified, versioned migration runner (`src/lib/migrations/index.ts` + `runner.ts`) and deterministic schema generation:
+1. `prisma/schema.prisma` (Primary schema contract — **never** rename models/columns or reset DBs per `GEMINI.md`)
+2. `src/lib/migrations/definitions/00N_*.ts` + `src/lib/migrations/index.ts` (`ALL_MIGRATIONS` — additive migrations only)
+3. `supabase/migrations/` (PostgreSQL parity migrations & RPC functions, honoring `9gz`–`9hr` RLS)
 4. `supabase/release-manifest.json` (SHA-256 release checksum manifest)
 
-**Every DB change MUST follow this protocol:**
-1. Update `prisma/schema.prisma`.
-2. Append a new versioned migration in `src/lib/migrations.ts` (`ALL_MIGRATIONS`).
-3. Run `npm run prebuild` to regenerate `bootstrap-ddl.json`, `sync-map.json`, and `schema_pg.prisma`.
+**Every additive DB change MUST follow this protocol:**
+1. Update `prisma/schema.prisma` additively.
+2. Append a new numbered migration in `src/lib/migrations/definitions/` and register it in `src/lib/migrations/index.ts` (`ALL_MIGRATIONS`).
+3. Run `npm run prebuild` to regenerate `bootstrap-ddl.json`, `sync-map.json`, and `schema_pg.prisma` cleanly.
 4. Run `npm run phase2:manifest` to update `supabase/release-manifest.json`.
-5. Run full verification suite (`npm run phase1:verify && npm run phase2:verify`).
+5. Run verification (`npx prisma validate && npx tsc --noEmit && npm test && npm run phase1:verify && npm run phase2:verify`).
