@@ -28,41 +28,42 @@ jobs:
         run: npx prisma generate
 
       # ── IMPORTANT: Create a draft release BEFORE electron-builder ──
-      # We create a draft release first, and configure electron-builder (in package.json)
-      # with releaseType: "draft". This forces electron-builder to upload assets to
-      # our existing draft release. This prevents a known concurrency race condition where
-      # electron-builder creates duplicate releases when publishing multiple assets.
+      # electron-builder (package.json) has releaseType: "draft" pointing at
+      # MBM-Quarry-ERP-updates.  We pre-create the draft there so e-b uploads
+      # into it, avoiding the duplicate-release race condition.
+      #
+      # Stage 2 transition (v2.5.0 only): also attach the same assets to the
+      # legacy MBM-Quarry-ERP repo so v2.4.8 clients can auto-update once and
+      # then point at MBM-Quarry-ERP-updates for all future versions.
 
-      - name: Create Draft Release
+      - name: Create Draft Release on updates repo
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
         run: |
-          $null = gh release view ${{ github.ref_name }} 2>&1
+          $null = gh release view ${{ github.ref_name }} --repo judahwilson-v/MBM-Quarry-ERP-updates 2>&1
           if ($LASTEXITCODE -eq 0) {
-            Write-Host "Found pre-existing release for ${{ github.ref_name }}. Deleting it first..."
-            gh release delete ${{ github.ref_name }} --yes
+            Write-Host "Found pre-existing release for ${{ github.ref_name }} on updates repo. Deleting it first..."
+            gh release delete ${{ github.ref_name }} --yes --repo judahwilson-v/MBM-Quarry-ERP-updates
           }
-          Write-Host "Creating Draft Release for ${{ github.ref_name }}..."
-          gh release create ${{ github.ref_name }} --draft --title "Release ${{ github.ref_name }}" --notes "### Release ${{ github.ref_name }}`n`nSee [CHANGELOG](https://github.com/judahwilson-v/MBM-Quarry-ERP/blob/main/docs/CHANGELOG.md) for details."
+          Write-Host "Creating Draft Release for ${{ github.ref_name }} on MBM-Quarry-ERP-updates..."
+          gh release create ${{ github.ref_name }} --draft --title "Release ${{ github.ref_name }}" --notes "### Release ${{ github.ref_name }}`n`nDesktop update package." --repo judahwilson-v/MBM-Quarry-ERP-updates
 
       - name: Build and Publish Electron App
         run: npm run electron:publish
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
 
       - name: Ensure Blockmap Asset Is Uploaded
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload ${{ github.ref_name }} (Get-Item release-v2\*.blockmap).FullName --clobber
+          GH_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
+        run: gh release upload ${{ github.ref_name }} (Get-Item release-v2\*.blockmap).FullName --clobber --repo judahwilson-v/MBM-Quarry-ERP-updates
 
-
-
-      - name: Verify Release Artifacts
+      - name: Verify Release Artifacts (updates repo)
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
         run: |
-          $assets = gh release view ${{ github.ref_name }} --json assets --jq ".assets[].name"
-          Write-Host "Verified Assets in Release:"
+          $assets = gh release view ${{ github.ref_name }} --json assets --jq ".assets[].name" --repo judahwilson-v/MBM-Quarry-ERP-updates
+          Write-Host "Verified Assets in Release (MBM-Quarry-ERP-updates):"
           $assets
           # Fail the workflow if latest.yml is missing
           $hasLatestYml = $assets | Select-String -Pattern "latest.yml"
@@ -71,8 +72,38 @@ jobs:
             exit 1
           }
 
-      - name: Publish Release
+      - name: Publish Release (updates repo)
+        env:
+          GH_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
+        run: gh release edit ${{ github.ref_name }} --draft=false --repo judahwilson-v/MBM-Quarry-ERP-updates
+
+      # ── Stage 2 ONLY (v2.5.0 transition): dual-attach to legacy repo ──
+      # This lets v2.4.8 clients (pointing at MBM-Quarry-ERP) discover v2.5.0,
+      # auto-update, and then run with app-update.yml pointing at
+      # MBM-Quarry-ERP-updates for all subsequent versions.
+      # Remove this entire section after v2.5.0 ships (Stage 3 / P7.3).
+
+      - name: Create Legacy Transition Release (MBM-Quarry-ERP)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $null = gh release view ${{ github.ref_name }} 2>&1
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Found pre-existing legacy release for ${{ github.ref_name }}. Deleting it first..."
+            gh release delete ${{ github.ref_name }} --yes
+          }
+          Write-Host "Creating transition release on legacy MBM-Quarry-ERP..."
+          gh release create ${{ github.ref_name }} --draft --title "Release ${{ github.ref_name }}" --notes "### Release ${{ github.ref_name }}`n`nThis is a transition release. Future updates will come from [MBM-Quarry-ERP-updates](https://github.com/judahwilson-v/MBM-Quarry-ERP-updates/releases)."
+
+      - name: Attach Artifacts to Legacy Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          Get-ChildItem release-v2\*.exe, release-v2\*.blockmap, release-v2\*.yml | ForEach-Object {
+            gh release upload ${{ github.ref_name }} $_.FullName --clobber
+          }
+
+      - name: Publish Legacy Transition Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh release edit ${{ github.ref_name }} --draft=false
-
