@@ -22,7 +22,7 @@ session_checkpoint: "[[CHECKPOINT_2026_11_28]]"
   - **Phase 4 (`P4.1`–`P4.3`)**: Verified locally (`npm run verify:all` & `npm run phase2:verify`..`phase7:verify`) — `tsc --noEmit` (0 errors), `next lint` (0 errors, 2 upstream `exhaustive-deps` warnings), `71` Vitest test files / `434` tests across core + isolated sub-suites (incl. `migration-001-to-009.test.ts` upgrading populated pre-v9 DBs), `5` standalone `tsx` unit scripts, `next build` (`38` routes), `validate-build.js`, and hardened `.github/workflows/ci.yml`.
     - *Platform scope notes*: On Windows, POSIX-only symlink/chmod/fd crash suites (`tests/backup-restore` symlink/crash specs and `tests/restore-control` chmod/fd specs) are skipped in `scripts/run-test-suites.mjs` in favor of the Linux POSIX CI path (`restore-retained-client.test.ts` `6/6` + `restore-control/foundation.test.ts` `5/5` + `phase3:verify` `5/5` + `phase7:verify` pass on Windows); `tests/sync-diagnostic/process-bootstrap.test.ts` is excluded because external `first-run-child.ts` was never committed to git.
 - **Supabase Backend (`MBM1` / `slgkzhchczgvfhryejqu`)**: `503 PGRST002` Data API & `VIJAI`/`AJAI` provisioning still await owner action (`P1.2`–`P1.5`). Once restored, run `supabase/migrations/20261128000000_phase3_void_actor_site_lock.sql` and set `public.global_settings(id='default').quarry_site_id = 'palakkad-main'`.
-- **Owner Dashboard (`MBM-Owner-Dashboard`)**: Live Vercel still serves `cee3e40`; `repair/review-mbm-2026-11-10` (`7038ab0`) awaits Phase 5 gap closure & production promotion after `P0.2` & `P1.2`–`P1.5`.
+- **Owner Dashboard (`MBM-Owner-Dashboard`)**: Local clone at `e:\project\mbm-dashboard` on branch `repair/review-mbm-2026-11-10` @ `1bc5351` (P5.1 gap closure atop `7038ab0`). Live Vercel still serves `cee3e40`; P5.2 (Vercel env vars) and P5.3 (merge to `main`) await `P0.2` & `P1.2`–`P1.5`.
 - **Android App (`Mbm-android-app`)**: Public `8bb150d1` remains unsafe (`ANDROID-ANON`); deferred to Stage 2 / Phase 8 (`R5-10`, `D-024`).
 
 ---
@@ -40,7 +40,7 @@ session_checkpoint: "[[CHECKPOINT_2026_11_28]]"
 | Phase 2 (`P2.1`–`P2.6`) — Packaging, WAL, DPAPI, Commissioning | ✅ CODE VERIFIED | `build-app.js`, `validate-build.js`, `prisma.ts` WAL+`busy_timeout`, Electron DPAPI |
 | Phase 3 (`P3.1`–`P3.7`) — Policy, Financial, Fleet, Site Lock | ✅ CODE VERIFIED | `71` files / `434` tests pass locally; pending live Supabase sync check in P6 |
 | Phase 4 (`P4.1`–`P4.3`) — Unified Test Runner & CI | ✅ CODE VERIFIED | `npm run verify:all` & `phase2..7` pass locally; CI workflow ready on push |
-| Phase 5 — `MBM-Owner-Dashboard` (`7038ab0`) -> `main` | 🔲 NEXT AFTER P0.2/P1.5 | Close 5 minor gaps, set Vercel `MBM_OWNER_LOGIN_BINDINGS`, promote |
+| Phase 5 — `MBM-Owner-Dashboard` (`7038ab0`) -> `main` | 🟡 P5.1 DONE / P5.2–P5.3 BLOCKED | P5.1: 5 code gaps closed @ `1bc5351` (`e:\project\mbm-dashboard`); P5.2 Vercel env vars + P5.3 promotion blocked on P0.2/P1.5 |
 | Phase 6 — Palakkad Cutover, `99` Vehicles CSV, Live Sync | 🔲 AFTER PHASE 5 | Clean dummy data after backup, commission `JUDAH`/`VIJAI`/`AJAI`/`EMP1`/`EMP2` |
 | Phase 7 — `MBM-Quarry-ERP-updates` 4-Stage Split & Release | 🔲 AFTER PHASE 6 | Verify VM update from public updates repo BEFORE making `MBM-Quarry-ERP` private |
 | Phase 8 — Android V4 (`Stage 2`) | ⏸️ DEFERRED POST-LAUNCH | Per `R5-10` / `D-024` |
