@@ -9,6 +9,8 @@ on:
 jobs:
   test-and-build:
     runs-on: windows-latest
+    env:
+      DATABASE_URL: file:${{ runner.temp }}/ci-validate.db
 
     steps:
       - name: Checkout code
