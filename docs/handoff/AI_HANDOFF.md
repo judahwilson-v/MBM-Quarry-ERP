@@ -24,7 +24,7 @@ session_checkpoint: "[[CHECKPOINT_2026_11_28]]"
 - **Android App (`Mbm-android-app`)**: Public `main` @ `8bb150d1` (`2026-06-30`) has `ANDROID-ANON` (hardcoded `ANON_KEY`, 7 direct `rest/v1/*` GETs, `Locale.US` `$`, placeholders). Private Nov 10 V4 native auth archive exists only in Google Drive `CurrentWork` (`1-y_4Vzx5l...`), **unpublished and untested**.
 - **Supabase Backend (`MBM1` / `slgkzhchczgvfhryejqu`)**: Hardened on 10 Nov 2026 via 6 committed provider mutations (`9gz`–`9hr`: 36 tables / 417 columns / 6 views / 5 RPCs, RLS enabled on all 36 tables, `0` anon grants, technical sync user `mbm-desktop-sync@mbm.invalid` [`b255ddd9-244b-46b7-a34e-dcbd0d5066d9`]), **but REST Data API still returns `503 PGRST002`**, `website_approver_principals` has `0` rows, and `VIJAI`/`AJAI` Auth accounts are unprovisioned.
 - **Google Drive Exposure**: `BusinessPrivate` (`18uU1Y8AaV-Y80VoXJcyec5O8FwaDiagq`) inherits public root sharing from `1_iqg2F2uyoyWr3lEnBy4hHl8iGnhKUnY` and returns HTTP `200` anonymously (exposing 10 private items including 3 vehicle CSV/audit files and 4 daybook/gatepass JPGs).
-- **Status**: `PAUSED / REMEDIATION_REQUIRED` — governed by [[REMEDIATION_PLAN_2026_11]].
+- **Status**: `PHASE_2_IN_PROGRESS` — governed by [[REMEDIATION_PLAN_2026_11]].
 
 ---
 
