@@ -8,6 +8,7 @@ import { triggerAutoSync } from "@/lib/sync/auto-sync";
 import { writeAuditEvent } from "@/lib/domain";
 import { emitFinancialEvent } from "@/lib/domain/financial-events";
 import { recalculatePartyLedger } from "@/lib/domain/ledger/party-ledger-service";
+import { getPartySummary } from "@/lib/domain/ledger/party-summary";
 import { verifyEditPassword, requireActor } from "@/app/actions/auth";
 import {
   validateWithSchema,
@@ -91,14 +92,13 @@ export async function listPartyCreditEntries(partyName: string) {
 }
 
 
+/**
+ * P3.3: Returns party collection summary using single-CTE SQL query.
+ * Eliminates the N+1 per-party loop. Returns { partyName, totalCredit, collected, outstanding }.
+ */
 export async function listPartyCollectionSummary() {
   const db = await getDb();
-  const parties = await db.party.findMany();
-  const summary = [];
-  for (const p of parties) {
-    summary.push({ partyName: p.partyName, outstanding: await getPartyOutstandingBalance(db, p.id) });
-  }
-  return summary;
+  return getPartySummary(db as any);
 }
 
 

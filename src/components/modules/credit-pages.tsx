@@ -112,6 +112,10 @@ function dateInput(value?: string | Date | null) {
   return new Date(date.getTime() - offset).toISOString().slice(0, 10);
 }
 
+/**
+ * @deprecated PartyCreditPage is unmounted — /credit/list uses PartyLedgerPage instead.
+ * Retained for backward compatibility until tests are updated in P4.2.
+ */
 export function PartyCreditPage() {
   const [summary, setSummary] = useState<PartySummary[]>([]);
   const [selectedParty, setSelectedParty] = useState("");
