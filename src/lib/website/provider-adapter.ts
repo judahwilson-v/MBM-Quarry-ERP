@@ -1,10 +1,10 @@
 import type { DecisionIntent, DecisionReceipt, DecisionTransport } from './decision-bridge';
 import type { approvalMirrorRows } from './mirror';
 
-// Proposed provider adapter, explicitly constructed by a future approved
-// desktop wiring step. This file creates no client and is not in auto-sync.
-// Its caller must own the verified restricted desktop sync client. An anon/website client is NOT
-// equivalent and the proposed RPC grants must enforce that on the provider.
+// Supabase provider adapter for the desktop approval bridge, wired into
+// syncWebsiteApprovals() (runner.ts) using the restricted mbm-desktop-sync client.
+// An anon/website client is NOT equivalent; Q2 RLS + SECURITY DEFINER RPCs
+// enforce mbm_is_sync_principal() on Supabase.
 export function websiteProviderTransport(client: any): DecisionTransport & {
   mirror(rows: Awaited<ReturnType<typeof approvalMirrorRows>>): Promise<void>;
 } {
@@ -18,7 +18,10 @@ export function websiteProviderTransport(client: any): DecisionTransport & {
     async issuerActive(issuerUserId:string, principalId:string) {
       const { data, error } = await client.from('website_approver_principals')
         .select('principal_id,active').eq('supabase_user_id',issuerUserId).single();
-      if (error) throw new Error('Current website approver membership could not be verified.');
+      if (error) {
+        if (error.code === 'PGRST116') return false;
+        throw new Error('Current website approver membership could not be verified.');
+      }
       return !!data?.active && data.principal_id===principalId;
     },
     async claim(id:string) {

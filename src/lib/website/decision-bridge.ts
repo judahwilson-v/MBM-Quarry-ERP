@@ -1,6 +1,6 @@
 /**
- * Local-only approval bridge prototype. NOT scheduled, NOT provider-wired.
- * Transport methods are a contract, not evidence of deployed RPCs/RLS.
+ * Approval bridge executor. Invoked via syncConfiguredWebsiteBridge/syncWebsiteApprovals
+ * in runner.ts using the restricted desktop sync client (createSyncClient).
  * Server owns the provider adapter and local membership. No Server Action
  * accepts this dependency set or a client-supplied actor as authority.
  */

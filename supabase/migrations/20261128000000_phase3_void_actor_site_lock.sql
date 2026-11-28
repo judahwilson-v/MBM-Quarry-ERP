@@ -28,11 +28,12 @@ ALTER TABLE public.global_settings
   ADD COLUMN IF NOT EXISTS high_value_approval_threshold DOUBLE PRECISION,
   ADD COLUMN IF NOT EXISTS quarry_site_id TEXT DEFAULT 'palakkad-main';
 
--- Extend column-level SELECT allowlist on public.global_settings for authenticated
--- sync role while continuing to forbid admin_pin and delete_pin reads (9hg).
+-- Extend column-level allowlist on public.global_settings for authenticated
+-- sync role (matching 9hg safe columns) while continuing to forbid admin_pin and delete_pin.
+-- Note: PostgreSQL requires the column list on EACH privilege separately.
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
-    EXECUTE 'GRANT SELECT (high_value_approval_threshold, quarry_site_id) ON public.global_settings TO authenticated';
+    EXECUTE 'GRANT SELECT (high_value_approval_threshold, quarry_site_id), INSERT (high_value_approval_threshold, quarry_site_id), UPDATE (high_value_approval_threshold, quarry_site_id) ON public.global_settings TO authenticated';
   END IF;
 END $$;

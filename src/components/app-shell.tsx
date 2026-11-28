@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef, useCallback } from "react";
-import { triggerSync, fetchSyncStatus, fetchOnlineStatus } from "@/app/actions/sync";
+import { triggerSync, fetchSyncStatus, fetchOnlineStatus, pollWebsiteApprovals } from "@/app/actions/sync";
 import Link from "next/link";
 import { deliverPendingOnPoll } from "@/lib/sync/reconnect-delivery";
 import { usePathname, useRouter } from "next/navigation";
@@ -242,13 +242,16 @@ function ShellSync() {
       let status = initialStatus;
       // The existing status poll also retries work saved while offline.
       // Failure follows the same bounded-backoff cadence, not a second timer.
-      await deliverPendingOnPoll(status, online, syncBusy, async () => {
+      const triggered = await deliverPendingOnPoll(status, online, syncBusy, async () => {
         setIsSyncing(true);
         try {
           const result = await triggerSync();
           if (result.status === "ERROR" || result.status === "PARTIAL_SUCCESS") hasError = true;
         } finally { setIsSyncing(false); }
       });
+      if (!triggered && online && status?.status !== "SYNCING" && !syncBusy.current) {
+        await pollWebsiteApprovals();
+      }
       status = await fetchSyncStatus();
       setSyncStatus(status);
       setIsOnline(online);

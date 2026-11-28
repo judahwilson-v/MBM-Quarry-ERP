@@ -20,7 +20,7 @@
       "20260827180958_phase2_baseline_schema_contract": "1f9bdfa93750475dd96f6d58ecaf8eb8f49f8f00b6238dd044f21c22ca5a16da",
       "20260827190147_phase4_party_outbox_pilot": "c944127e3c09e7aaff2ea623b2c7bd438261597f3d580e94997677e34ee1a90e",
       "20260828031041_phase5_generic_outbox_dispatch": "7aeca90fd6b71a9eb579638fcb0c2a1c9d739e2ca3870f8b3c84fa8e72700bbe",
-      "20261128000000_phase3_void_actor_site_lock": "a5e288f28f25c546d0e296162dfce1cab1c579f58f40f91e5d2a78195821806f"
+      "20261128000000_phase3_void_actor_site_lock": "79faf7c6d600ed72d806df3abe3a81df465f6533a72b5660967e50803badf472"
     }
   },
   "prismaSchemaChecksum": "3565e03e5fd4ad26d935357bdd7443571e01b794be2b79c9af6267d7ac7b7819",

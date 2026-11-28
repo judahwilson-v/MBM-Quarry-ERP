@@ -2,6 +2,7 @@
 
 import { pushSync, pullSync, getSyncStatus } from "@/lib/sync/sync-service";
 import { checkOnlineStatus } from "@/lib/sync/connectivity";
+import { syncWebsiteApprovals } from "@/lib/website/runner";
 import { revalidatePath } from "next/cache";
 
 export async function triggerSync() {
@@ -12,6 +13,16 @@ export async function triggerSync() {
 
   const pushResult = await pushSync();
   const pullResult = await pullSync();
+
+  if (pushResult.status !== "ERROR" && pullResult.status !== "ERROR") {
+    try {
+      await syncWebsiteApprovals();
+    } catch (bridgeErr: any) {
+      // Keep push/pull convergence isolated if website approval bridge is unreachable or mocked.
+      console.warn("[Sync] Website approval bridge notice:", bridgeErr?.message || bridgeErr);
+    }
+  }
+
   revalidatePath("/", "layout");
 
   const allErrors = [...(pushResult.errors || []), ...(pullResult.errors || [])];
@@ -29,6 +40,21 @@ export async function triggerSync() {
     errors: allErrors,
     status: combinedStatus,
   };
+}
+
+export async function pollWebsiteApprovals() {
+  try {
+    const online = await checkOnlineStatus();
+    if (!online) return { state: "OFFLINE" as const, appliedCount: 0 };
+    const result = await syncWebsiteApprovals();
+    const appliedCount = result.receipts.filter((r) => r.status === "APPLIED").length;
+    if (result.receipts.length > 0) {
+      revalidatePath("/", "layout");
+    }
+    return { state: result.state, appliedCount };
+  } catch {
+    return { state: "UNAVAILABLE" as const, appliedCount: 0 };
+  }
 }
 
 export async function fetchSyncStatus() {
