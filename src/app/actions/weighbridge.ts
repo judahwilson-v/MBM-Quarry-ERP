@@ -234,7 +234,7 @@ export async function createWeighbridgeTicket(
           });
 
           return created;
-        });
+        }, { maxWait: 15000, timeout: 20000 });
 
         safeRevalidatePath("/weighbridge");
         return { success: true, ticket };
@@ -376,7 +376,7 @@ export async function completeWeighbridgeTicket(
       });
 
       return { success: true as const, ticket: updatedTicket! };
-    });
+    }, { maxWait: 15000, timeout: 20000 });
 
     if (result.success) {
       safeRevalidatePath("/weighbridge");
@@ -480,7 +480,7 @@ export async function voidWeighbridgeTicket(
       });
 
       return { success: true as const };
-    });
+    }, { maxWait: 15000, timeout: 20000 });
 
     if (result.success) {
       safeRevalidatePath("/weighbridge");

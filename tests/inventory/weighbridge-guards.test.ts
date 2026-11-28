@@ -66,15 +66,23 @@ let tempRoot: string | null = null;
 let prevMbmTestRoot: string | undefined;
 let seq = 0;
 
+async function configureIsolatedPragmas(db: PrismaClient): Promise<PrismaClient> {
+  await db.$queryRawUnsafe("PRAGMA journal_mode = WAL;");
+  await db.$executeRawUnsafe("PRAGMA synchronous = NORMAL;");
+  await db.$queryRawUnsafe("PRAGMA busy_timeout = 5000;");
+  await db.$executeRawUnsafe("PRAGMA foreign_keys = ON;");
+  return db;
+}
+
 async function createIsolatedDb(): Promise<PrismaClient> {
   if (process.env.MBM_TEST_ROOT) {
     const file = path.join(process.env.MBM_TEST_ROOT, `wb-guards-${++seq}.db`);
     copyFileSync(path.join(process.env.MBM_TEST_ROOT, "fixture.db"), file);
-    return new PrismaClient({ datasources: { db: { url: `file:${file}` } } });
+    return configureIsolatedPragmas(new PrismaClient({ datasources: { db: { url: `file:${file}?connection_limit=1` } } }));
   }
   tempRoot = mkdtempSync(path.join(tmpdir(), "mbm-wb-guards-"));
   const file = path.join(tempRoot, "test.db");
-  const db = new PrismaClient({ datasources: { db: { url: `file:${file}` } } });
+  const db = await configureIsolatedPragmas(new PrismaClient({ datasources: { db: { url: `file:${file}?connection_limit=1` } } }));
   state.db = db;
   await initializeDatabase(db);
   return db;

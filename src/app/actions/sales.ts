@@ -95,7 +95,7 @@ async function upsertVehicleByNumber(tx: Prisma.TransactionClient, vehicleNumber
 async function runTx<T>(txFn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
   const db = await getDb();
   try {
-    return await db.$transaction(txFn);
+    return await db.$transaction(txFn, { maxWait: 15000, timeout: 20000 });
   } finally {
     // Fire-and-forget: don't block the server action response with sync
     setTimeout(() => triggerAutoSync().catch(console.error), 0);
