@@ -82,7 +82,7 @@ session_checkpoint: "[[CHECKPOINT_2026_11_28]]"
   | P0.2 — GitHub PAT | 🟡 OWNER ACTION NEEDED | Judah must revoke expired PAT, issue new one |
   | P0.3 — Archive workspace | ✅ DONE | Backup at `antigravity/brain/.../scratch/mbm-backup-2026-11-28/` |
   | P0.4 — Nov 16 archives | 🟡 OWNER QUESTION | Does Judah have the Nov 16 11-file ZIP? Fallback: Nov 13 4-file ZIP |
-  | P0.5 — Branch reconciliation | 🔲 NEXT | Create `remediation/v2.5-release-prep` from `c881066`, apply docs |
+  | P0.5 — Branch reconciliation | ✅ DONE | `f79fde0` on `remediation/v2.5-release-prep`; tsc ✓; not pushed (needs PAT) |
 - **Phase 1 Execution Progress**:
   | Step | Status | Notes |
   |------|--------|-------|
