@@ -1,21 +1,24 @@
 ---
 schema_version: 2
 type: policy
-last_updated: "2026-08-18 16:00:00"
+moc: "[[HOME]]"
+last_updated: "2026-11-28 16:32:00"
 ---
 
 # AI Documentation & Memory Policy
 
+> **Entry Point**: [[HOME]]
+
 ## Objective
 
-Documentation acts as persistent architectural memory to reduce token usage and hallucination risk. It must stay synchronized with the current implementation.
+Documentation acts as persistent architectural memory to reduce token usage and hallucination risk. It must stay synchronized with the current implementation and cleanly navigable in Obsidian.
 
 ---
 
 ## AI Workflow
 
 Before searching the repository:
-1. Always start by reading `docs/AI_INDEX.md`. This is the central index.
+1. Always start by reading `docs/HOME.md` (`[[HOME]]`). This is the single central MOC & index (replacing legacy `AI_INDEX.md`).
 2. Pick the **workflow guide** matching your task (Debug, Feature, Release, Organize, Review).
 3. Follow the workflow's read order to load only relevant docs.
 4. Search the codebase only for specific implementation details required.
@@ -27,16 +30,16 @@ Before searching the repository:
 
 | Layer | What | Budget |
 |:------|:-----|:-------|
-| **0** | `AI_INDEX.md` + `AI_POLICY.md` | Always read |
-| **1** | Workflow guides + context files (HANDOFF, MODULE_INDEX, etc.) | 1-2 files per task |
-| **2** | Detail references (DATABASE_MAP, FINANCIAL_EVENT_ARCHITECTURE) | Only when specifically needed |
+| **0** | `HOME.md` + `AI_POLICY.md` | Always read |
+| **1** | Workflow guides + context files (`AI_HANDOFF`, `MODULE_INDEX`, `REMEDIATION_PLAN_2026_11`, etc.) | 1-2 files per task |
+| **2** | Detail references (`DATABASE_MAP`, `FINANCIAL_EVENT_ARCHITECTURE`, ADRs) | Only when specifically needed |
 
 **Rule**: No task should require reading more than 4-5 docs total.
 
 ### Lower-Model Instructions
 
 If you are a smaller/faster model being used for code fixes:
-- Read ONLY `AI_INDEX.md` + the ONE workflow file relevant to your task
+- Read ONLY `HOME.md` + the ONE workflow file relevant to your task
 - Do NOT attempt to read all docs
 - Do NOT rewrite docs — only append or edit specific lines
 - Do NOT reorganize file structures
@@ -78,16 +81,18 @@ When updating `CHANGELOG.md` or recording recent modifications during developmen
 
 ## Documentation Ownership
 
-Each document has a single responsibility. See `AI_INDEX.md` § File Registry for the complete list.
+Each document has a single responsibility. See `HOME.md` § Active Documentation Registry for the complete list.
 
 **Key ownership rules:**
-- `AI_INDEX.md` → Central entry point and file registry
+- `HOME.md` → Single central MOC, entry point, and file registry
 - `AI_HANDOFF.md` → Current project state (version, status, blockers)
-- `CHANGELOG.md` → Version history
+- `REMEDIATION_PLAN_2026_11.md` → Phased November 2026 execution plan & acceptance gates
+- `CHANGELOG.md` → Engineering version history
+- `RELEASE_NOTES.md` → User-facing release notes
 - `DATABASE_MAP.md` → Schema and migration strategy
 - `VARIABLE_MAP.md` → Canonical field names
 - `MODULE_INDEX.md` → Module ownership and entry points
-- `DECISION_LOG.md` → Architectural decisions
+- `DECISION_LOG.md` → Architectural decisions (`ADR-*` for deep dives)
 - `KNOWN_BUGS.md` → Active bugs and resolved postmortems
 
 ---
@@ -123,28 +128,33 @@ parent_workflow: "debug | feature | release | organize"
 
 ```text
 docs/
-├── AI_INDEX.md              # Layer 0: Entry point (Start Here)
+├── HOME.md                  # Layer 0: Single Entry Point & Obsidian MOC (Start Here)
 ├── AI_POLICY.md             # Layer 0: This file (AI behavior rules)
-├── CHANGELOG.md             # Version history
+├── CHANGELOG.md             # Engineering version history
+├── REMEDIATION_PLAN_2026_11.md # Master phased remediation blueprint
 ├── workflows/               # Layer 1: Task-specific workflow guides
 │   ├── WORKFLOW_DEBUG.md    #   SET 1: Debug & root cause
 │   ├── WORKFLOW_FEATURE.md  #   SET 2: Feature addition
 │   ├── WORKFLOW_RELEASE.md  #   SET 3: Release & deploy
-│   └── WORKFLOW_ORGANIZE.md #   SET 4: Full reorganization
+│   ├── WORKFLOW_ORGANIZE.md #   SET 4: Full reorganization
+│   ├── WORKFLOW_REVIEW.md   #   SET 5: Independent review
+│   └── TASK_CONTRACT_TEMPLATE.md
 ├── architecture/            # Layer 2: System design
 ├── database/                # Layer 2: Schema, SQL, migrations
+├── domain/                  # Domain glossary & terms
 ├── reference/               # Layer 2: Lookups, rules, variables
-├── handoff/                 # Active state tracking
+├── handoff/                 # Active state tracking & session checkpoints
 ├── decisions/               # Architecture Decision Records
 ├── audit/                   # Code audit reports
 │   ├── current/             # Latest audits
 │   └── archive/             # Old audit snapshots
-├── archive/                 # Deprecated/obsolete docs
+├── archive/                 # Deprecated/obsolete docs (date-prefixed YYYY-MM-DD_*)
 └── _temp/                   # Disposable AI working files
 ```
 
 **Rules:**
-- AI must not create new top-level Markdown files outside this structure.
+- AI must not create new top-level Markdown files outside this structure (never recreate a competing `AI_INDEX.md`).
+- **Unique Filenames**: Never leave a file in `docs/archive/` with the exact same filename as an active document; always prefix archived copies with `YYYY-MM-DD_` so Obsidian `[[wikilinks]]` never collide.
 - New documents must fit into an existing category or require explicit justification.
 - Incident reports and temp files must NEVER be placed in the project root.
 

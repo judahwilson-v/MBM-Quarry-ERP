@@ -2,12 +2,12 @@
 type: architecture
 title: MBM Quarry ERP — System Blueprint
 moc: "[[HOME]]"
-last_updated: "2026-11-26"
+last_updated: "2026-11-28"
 ---
 
 # MBM Quarry ERP — System Blueprint
 
-> **Status (26 Nov 2026)**: Ecosystem remediation in progress under [[REMEDIATION_PLAN_2026_11]]. See [[AI_HANDOFF]] for live blockers and snapshot divergence.
+> **Status (28 Nov 2026)**: Phases 0–4 verified locally on `remediation/v2.5-release-prep` (`aa47b5f`, migrations `001`–`009`). See [[AI_HANDOFF]] and [[REMEDIATION_PLAN_2026_11]] for live owner blockers (`P0.1`/`P0.2`/`P1.2`–`P1.5`) and remaining Phases 5–8.
 
 ## Runtime Stack & Ecosystem Topology
 
@@ -29,9 +29,9 @@ last_updated: "2026-11-26"
   * **`src/app/`**: App Router pages, layouts (`src/app/settings/layout.tsx`), API routes (`src/app/api/database/*`, retired `/api/test-sync`, `/api/test` awaiting `410` retirement), and Server Actions (`src/app/actions/` — `sales.ts`, `purchases.ts`, `expenses.ts`, `fuel.ts`, `credits.ts`, `employees.ts`, `weighbridge.ts`, `daybook_offline.ts`, `settings.ts`, `sync.ts`, `admin.ts`, `auth.ts`, `users.ts`). *(Note: `src/lib/offline-actions.ts` does not exist; server mutations live in `src/app/actions/`.)*
   * **`src/components/`**: React UI components (`src/components/modules/`, `src/components/ui/`, `src/components/app-shell.tsx`).
   * **`src/lib/`**: Core business logic, database access, identity, sync, and cloud bridges:
-    * **`src/lib/migrations/`**: Versioned migration runner (`index.ts`, `runner.ts`, `definitions/001`–`005` on `main`, `001`–`008` on `c881066`, planned `009+`). *(Replaces legacy `src/lib/migrations.ts` references.)*
-    * **`src/lib/bootstrap.ts`**: Startup `initializeDatabase()`, `verifySchemaSync()` (upgraded in Nov 13/16 candidates to check all 38 models / 382 scalar columns), and clean-start materials (`defaultParties`/`Vehicles`/`Employees`/`Suppliers` emptied on `c881066`).
-    * **`src/lib/prisma.ts`**: Singleton Prisma client & `ensureDatabase()` (requires `PRAGMA journal_mode = WAL`, `busy_timeout = 5000`, and `?connection_limit=1` in `P2.3`).
+    * **`src/lib/migrations/`**: Versioned migration runner (`index.ts`, `runner.ts`, `definitions/001`–`009` on `remediation/v2.5-release-prep`). *(Replaces legacy `src/lib/migrations.ts` references.)*
+    * **`src/lib/bootstrap.ts`**: Startup `initializeDatabase()`, full 38-model `verifySchemaSync()`, and clean-start materials (`defaultParties`/`Vehicles`/`Employees`/`Suppliers` emptied).
+    * **`src/lib/prisma.ts`**: Singleton Prisma client & `ensureDatabase()` enforcing `PRAGMA journal_mode = WAL`, `busy_timeout = 5000` (`$queryRawUnsafe`), and `?connection_limit=1` (`P2.3`).
     * **`src/lib/domain/`**: Domain services (`inventory/`, `daybook/`, `ledger/`, `financial-events/`, `reports/`, `dashboard/`, plus `change-requests/decision-service.ts` on `c881066`).
     * **`src/lib/identity/`** *(on `c881066`)*: Scrypt `AppUser`/`AuthSession` auth (`service.ts`, `control.ts`).
     * **`src/lib/website/`** *(on `c881066`)*: Q2 approval transport & bridge (`provider-adapter.ts`, `decision-bridge.ts`, currently unwired until `P6.1`).

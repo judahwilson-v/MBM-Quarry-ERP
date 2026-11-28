@@ -11,7 +11,7 @@ last_updated: "2026-11-26"
 
 # MBM ERP Auto-Update Guide
 
-> **Related**: [[REMEDIATION_PLAN_2026_11]] · [[ADR-006-identity-approval-bridge-and-repo-split]] · [[DEPLOYMENT]] · [[RELEASE]] · [[ADR-004-desktop-packaging]] · [[WORKFLOW_RELEASE]]
+> **Related**: [[REMEDIATION_PLAN_2026_11]] · [[ADR-006-identity-approval-bridge-and-repo-split]] · [[DEPLOYMENT]] · [[ADR-004-desktop-packaging]] · [[WORKFLOW_RELEASE]]
 
 This guide documents how Windows desktop releases and automatic updates work for MBM Quarry ERP using `electron-updater` and GitHub Releases, plus the planned 4-stage `MBM-Quarry-ERP-updates` repository split.
 

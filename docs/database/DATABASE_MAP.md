@@ -9,7 +9,7 @@ tags:
   - prisma
   - sync
 moc: "[[HOME]]"
-last_updated: "2026-11-26"
+last_updated: "2026-11-28"
 ---
 
 # DATABASE MAP
@@ -57,11 +57,11 @@ On desktop startup, `ensureDatabase()` (`src/lib/prisma.ts`) invokes `initialize
 | `6` | `006_worker_identity` | `repair/review-mbm-2026-11-10` (`c881066`) | Add `app_users`, `auth_sessions`, `app_meta` (scrypt worker/control identity) |
 | `7` | `007_change_requests` | `repair/review-mbm-2026-11-10` (`c881066`) | Add `change_requests` (owner approval workflow for sale edits/deletes) |
 | `8` | `008_change_request_fingerprint` | `repair/review-mbm-2026-11-10` (`c881066`) | Add `record_fingerprint` to `change_requests` for tamper/conflict detection |
-| `9` *(planned)* | `009_sale_void_and_actor_audit` | Planned (`P3.5` / `P3.7`) | Additive `voided_at` / `void_reason` / `void_change_request_id` (`F06`), `actor_user_id` / `actor_name` (`F04`), persistent lockout, `GlobalSettings.quarry_site_id` (`T21`) |
+| `9` | `009_sale_void_and_actor_audit` | Implemented (`aa47b5f`, `P3.5` / `P3.7`) + Postgres `20261128000000` | Additive `voided_at` / `void_reason` / `void_change_request_id` / `archived_at`, `party_collections` `advance_amount` / `refund_amount`, `actor_user_id` / `actor_name`, `high_value_approval_threshold`, `quarry_site_id` (`R5-01`..`03`, `R5-07`, `R5-09`) |
 
-- **Schema Count**: Local `main` (`72dbe5c`) defines **34** Prisma models (+ `schema_migrations` = 35 SQLite tables). Repair branch `c881066` defines **38** Prisma models (`34` + `AppUser`, `AuthSession`, `AppMeta`, `ChangeRequest`) across **382** scalar columns.
-- **Startup Gate (`src/lib/bootstrap.ts`)**: Local `72dbe5c` and `c881066` `verifySchemaSync()` check only `weighbridge_tickets.ticket_type`; the Nov 13 ZIP / Nov 16 candidate upgrades `verifySchemaSync()` to inspect all **38 models / 382 scalar columns** via `PRAGMA table_info`.
-- **SQLite Concurrency (`ISS-10`)**: `c881066` `runner.ts` adds `retryDatabaseBusy()` + pinned `$transaction(..., { maxWait: 10000, timeout: 20000 })`, **but** `src/lib/prisma.ts` still lacks `PRAGMA journal_mode = WAL` (`$queryRawUnsafe`), `PRAGMA busy_timeout = 5000`, and `?connection_limit=1` (planned in `P2.3`).
+- **Schema Count**: `prisma/schema.prisma` defines **38** Prisma models (+ `schema_migrations` = 39 SQLite tables) across **382+** scalar columns.
+- **Startup Gate (`src/lib/bootstrap.ts`)**: `verifySchemaSync()` inspects all **38 models / 382 scalar columns** via `PRAGMA table_info` (upgraded from Nov 13 ZIP in `P0.5`).
+- **SQLite Concurrency (`ISS-10`)**: `runner.ts` enforces `retryDatabaseBusy()` + pinned `$transaction(..., { maxWait: 10000, timeout: 20000 })`, and `src/lib/prisma.ts` sets `PRAGMA journal_mode = WAL`, `PRAGMA busy_timeout = 5000` via `$queryRawUnsafe` (Prisma `6.19.3` fix), and `?connection_limit=1` (`P2.3`).
 
 ### 2. Sync Engine, Outbox Cutover (`F09`) & Staged Restore
 - **Active Delivery Posture (`F09`)**: `src/lib/sync/cutover-manifest.ts` classifies **5** models as `MIGRATED` (`Party`, `Material`, `Employee`, `GlobalSettings`, `Vehicle`) and **24** models as `DEFERRED`. However, `src/lib/sync/delivery-gate.ts` stores `_deliveryModes = {}` in memory only with zero production callers to `setDeliveryMode()`, so **all 29 sync-config models currently default fail-closed to `"legacy"`**.

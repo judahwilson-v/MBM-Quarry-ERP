@@ -22,8 +22,8 @@ The build automatically stamps the `VERSION` file with the current date/time.
 ## Documentation
 
 > [!IMPORTANT]
-> **For AI Agents:** All documentation has been consolidated into the **AI RAM**. 
-> Please start by reading [`docs/AI_INDEX.md`](./docs/AI_INDEX.md) to navigate the project state, architecture, and rules. Do not crawl the repository randomly.
+> **For AI Agents:** All documentation has been consolidated into the **AI RAM / Obsidian MOC**. 
+> Please start by reading [`docs/HOME.md`](./docs/HOME.md) to navigate the project state, architecture, and rules. Do not crawl the repository randomly.
 
 ---
 

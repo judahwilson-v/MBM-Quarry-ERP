@@ -11,7 +11,7 @@ last_updated: "2026-11-26"
 
 # MBM Quarry ERP — Deployment
 
-> **Related**: [[REMEDIATION_PLAN_2026_11]] · [[ADR-006-identity-approval-bridge-and-repo-split]] · [[AUTO_UPDATE]] · [[RELEASE]] · [[RELEASE_NOTES]] · [[ADR-004-desktop-packaging]] · [[WORKFLOW_RELEASE]]
+> **Related**: [[REMEDIATION_PLAN_2026_11]] · [[ADR-006-identity-approval-bridge-and-repo-split]] · [[AUTO_UPDATE]] · [[RELEASE_NOTES]] · [[ADR-004-desktop-packaging]] · [[WORKFLOW_RELEASE]]
 
 ## 1. Development Workflow
 ```bash
@@ -26,7 +26,7 @@ npm run electron:build-win   # npm run build → node scripts/validate-build.js 
 ```
 - `npm run prebuild` stamps `VERSION` and regenerates `sync-map.json`, `bootstrap-ddl.json`, `schema_pg.prisma`, and SQL artifacts.
 - Next.js compiles with `output: 'standalone'`.
-- Windows target (`package.json:134-149`): **`nsis` x64 one-click installer only** (do **not** add `portable` `.exe`; `portable` breaks `.blockmap` delta upload per [[RELEASE]]).
+- Windows target (`package.json:134-149`): **`nsis` x64 one-click installer only** (do **not** add `portable` `.exe`; `portable` breaks `.blockmap` delta upload per [[AUTO_UPDATE]]).
 
 > [!CAUTION]
 > **Packaging Break on `c881066` (`REMEDIATION_PLAN_2026_11` `P2.1`–`P2.2`)**:

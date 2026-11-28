@@ -96,8 +96,8 @@ gh release view vX.Y.Z --json assets --jq ".assets[].name"
 
 ## Reference
 
-- **Deployment guide**: `docs/reference/DEPLOYMENT.md`
-- **Auto-update setup**: `docs/reference/AUTO_UPDATE.md`
-- **Release notes format**: `docs/reference/RELEASE_NOTES.md`
-- **Release process details**: `docs/reference/RELEASE.md`
+- **Deployment guide**: [[DEPLOYMENT]] (`docs/reference/DEPLOYMENT.md`)
+- **Auto-update setup**: [[AUTO_UPDATE]] (`docs/reference/AUTO_UPDATE.md`)
+- **Release notes format**: [[RELEASE_NOTES]] (`docs/reference/RELEASE_NOTES.md`)
+- **Release helper scripts**: `npm run release:patch | release:minor | release:major` (never add `portable` target to Windows NSIS builds — breaks `.blockmap` uploads)
 

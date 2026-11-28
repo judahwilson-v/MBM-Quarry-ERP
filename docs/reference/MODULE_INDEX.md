@@ -14,7 +14,7 @@ last_updated: "2026-11-26"
 
 This document maps module ownership, primary entry points, and branch-level availability across the MBM Quarry ERP codebase (`main` @ `72dbe5c` local vs `repair/review-mbm-2026-11-10` @ `c881066` vs unpublished Nov 16 candidate).
 
-> **Related**: [[REMEDIATION_PLAN_2026_11]] · [[ADR-006-identity-approval-bridge-and-repo-split]] · [[DATABASE_MAP]] · [[MAINTAINERS]] · [[ENGINEERING_RULES]] · [[VARIABLE_MAP]]
+> **Related**: [[REMEDIATION_PLAN_2026_11]] · [[ADR-006-identity-approval-bridge-and-repo-split]] · [[DATABASE_MAP]] · [[ENGINEERING_RULES]] · [[VARIABLE_MAP]]
 
 ---
 

@@ -1,15 +1,20 @@
 ---
 type: reference
-last_updated: "2026-11-26"
-active_count: 40
-resolved_count: 35
+moc: "[[HOME]]"
+last_updated: "2026-11-28"
 ---
 
 # MBM Quarry ERP — Known Bugs & Edge Cases
 
-> **Related**: [[REMEDIATION_PLAN_2026_11]] · [[ADR-006-identity-approval-bridge-and-repo-split]] · [[WORKFLOW_DEBUG]] · [[MASTER_CODEBASE_AUDIT_REPORT]] · [[RELEASE_NOTES]] · [[AI_HANDOFF]]
+> **Related**: [[HOME]] · [[REMEDIATION_PLAN_2026_11]] · [[ADR-006-identity-approval-bridge-and-repo-split]] · [[WORKFLOW_DEBUG]] · [[MASTER_CODEBASE_AUDIT_REPORT]] · [[RELEASE_NOTES]] · [[AI_HANDOFF]]
 
-## Active Issues (Verified November 2026 Ecosystem Register)
+## Phases 2–4 Remediation Update (28 Nov 2026 — `remediation/v2.5-release-prep` @ `aa47b5f`)
+
+On branch `remediation/v2.5-release-prep` (`aa47b5f`), the local desktop ERP remediation items below have been **implemented and verified locally** (`71` Vitest files / `434` tests, `tsc`, `lint`, `next build`, `validate-build.js`), awaiting live Supabase E2E (`P1.2`–`P1.5`) & Windows installer QA (`P6`–`P7`):
+- `ISS-10`, `F04`, `F05`, `F06`, `F08b`, `INFRA-02`, `INFRA-04`, `UI-01`, `UI-02`, `UI-03`, `PERF-01`, `CONC-01`, and `R5-01..03, 05..09` policy gates.
+- Still open externally / in later phases: `INFRA-01` (`P1.2`–`P1.4` Supabase `503 PGRST002` & owner provisioning), `INFRA-03` (`P0.1` Drive `BusinessPrivate` lockdown; `/api/test` retired `410` locally), `WS-01`–`WS-04` (Phase 5 `MBM-Owner-Dashboard` promotion), `ANDROID-ANON` (Stage 2 / Phase 8), and `R5-04` GST accountant confirmation. See [[AI_HANDOFF]].
+
+## Active Issues (Historical Baseline 26 Nov 2026 Reference Register)
 
 > **Snapshot Context**: As of **26 November 2026**, production (`v2.4.8` @ `72dbe5c`) and local `e:\project\MBM1` (`main` + uncommitted `v2.4.9` sync exclusion) diverge from GitHub `repair/review-mbm-2026-11-10` (`c881066`, last code commit `61ad321`) and two unpublished local candidate sets (Nov 13 4-file ZIP in `ai transfer/` and Nov 16 11-file candidate + 4-file runner, **not** pushed to GitHub). Items marked **FIXED (bounded)** are patched in `c881066` / Nov 16 candidate tests only and remain **OPEN on `main` (`72dbe5c`)** and unverified on live Windows + Supabase E2E. See [[REMEDIATION_PLAN_2026_11]] for full step-by-step remediation.
 

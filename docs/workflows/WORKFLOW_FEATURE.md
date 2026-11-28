@@ -20,7 +20,7 @@ triggers:
 ## Step 1 — Understand the Idea
 
 **Read Order:**
-1. `docs/AI_INDEX.md` → orient yourself
+1. `docs/HOME.md` → orient yourself
 2. `docs/reference/MODULE_INDEX.md` → find where this feature belongs
 3. `docs/architecture/SYSTEM_BLUEPRINT.md` → understand the architecture layer
 4. `docs/reference/BUSINESS_RULES.md` → check for domain constraints
@@ -51,10 +51,10 @@ parent_workflow: feature
 **Plan must include:**
 - Files to create (with paths)
 - Files to modify (with exact changes)
-- Database changes (if any) — remember the **3-source-of-truth** rule:
+- Database changes (if any) — remember the `GEMINI.md` additive-only protocol:
   1. `prisma/schema.prisma`
-  2. `src/lib/bootstrap.ts`
-  3. Supabase migration SQL
+  2. `src/lib/migrations/definitions/00N_*.ts` + `src/lib/migrations/index.ts` (and `npm run prebuild` for `bootstrap.ts` DDL)
+  3. `supabase/migrations/` + `npm run phase2:manifest`
 - Tasks broken into smallest possible units
 - Dependency order between tasks
 

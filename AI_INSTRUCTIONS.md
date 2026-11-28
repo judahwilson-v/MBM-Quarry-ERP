@@ -4,7 +4,8 @@ Welcome, AI! This document is the primary entry point to understand and safely d
 
 ## 1. Documentation Hub & Master Map
 All system knowledge is organized as an Obsidian-compatible knowledge graph inside `docs/`:
-- **Master Map of Content (MOC)**: Read [`docs/HOME.md`](docs/HOME.md) first! It links every subsystem.
+- **Master Map of Content (MOC / Layer 0 Entry)**: Read [`docs/HOME.md`](docs/HOME.md) and [`docs/AI_POLICY.md`](docs/AI_POLICY.md) first! `HOME.md` links every workflow and subsystem.
+- **Remediation Blueprint**: Read [`docs/REMEDIATION_PLAN_2026_11.md`](docs/REMEDIATION_PLAN_2026_11.md) for phased execution and verification gates.
 - **Database Architecture**: Read [`docs/database/DATABASE_MAP.md`](docs/database/DATABASE_MAP.md) for SQLite/Supabase/Prisma schemas.
 - **Active State & Current Sprint**: Read [`docs/handoff/AI_HANDOFF.md`](docs/handoff/AI_HANDOFF.md).
 - **Core Business Rules**: Read [`docs/reference/BUSINESS_RULES.md`](docs/reference/BUSINESS_RULES.md).

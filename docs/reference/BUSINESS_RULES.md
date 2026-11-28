@@ -8,7 +8,7 @@ tags:
   - payments
   - quarry
 moc: "[[HOME]]"
-last_updated: "2026-11-26"
+last_updated: "2026-11-28"
 ---
 
 # MBM Quarry ERP — Business Rules
@@ -44,7 +44,7 @@ This is the authoritative source for how the quarry operates. It overrides assum
 
 ## Boulder Purchases
 - Separate register from sales — tracked as `IncomingBoulder`.
-- Measured in `TONS` (see open `R5-05` rule below — never auto-converted with `CFT` sales).
+- Currently measured in `CFT` (`R5-05` **CONFIRMED** — see Unit Separation below; never auto-converted with `TONS`).
 - Supports split payment model (`Cash` / `Bank` / `GPay` / `Credit`).
 - Rock rate defaults to ₹26 per unit (overridable).
 - Can include vehicle rent and combined payment flags.
@@ -53,7 +53,7 @@ This is the authoritative source for how the quarry operates. It overrides assum
 - Derived from credit sales: `credit = finalAmount - paidTotal`.
 - Reduced when a `PartyCollection` is recorded (`Cash` / `Bank` / `GPay`), increasing cash or bank balance without generating new revenue.
 - Party ledger (debit/credit/balance) is a running projection — never manually edited.
-- **Open Policy Gate (`R5-02` / `F08b`)**: `savePartyCollection` does not yet enforce `totalAmount <= outstanding` in code. **Pending owner decision**: Option A (strict block on over-collection — recommended default) vs Option B (explicit `"Customer Advance"` flow).
+- **Over-Collection / Customer Advance (`R5-02` / `F08b` — Option B CONFIRMED, implemented `P3.3`/`P3.5`)**: Overpayments above outstanding receivables record explicit `customerAdvance` (`advanceAmount`) balances (e.g., `₹5,000` owed, `₹6,000` paid -> `₹0` outstanding, `₹1,000` advance) — never negative ordinary credit.
 
 ## Employee Credit & Payroll Advances
 - Tracks employee advances (loans from quarry to employee), separate from party receivables.
@@ -78,28 +78,32 @@ This is the authoritative source for how the quarry operates. It overrides assum
 - Day Book entries come from domain transactions and adjustments — never manual ledger edits.
 
 ## Reporting
-- Reports reuse stored business data and unified SQLite CTE projections (`party-summary.ts` in Nov 16 candidate).
+- Reports reuse stored business data and unified SQLite CTE projections (`party-summary.ts` & atomic `getReportData()` transaction).
 - Reports must never invent new accounting rules.
-- **Open Policy Gate (`R5-04` / `F11`)**: `sales-engine.ts` currently hardcodes a flat `5%` GST (`2.5%` CGST + `2.5%` SGST) when `gstEnabled` is true. **Pending accountant/owner sign-off**: keep simple 5% intra-state toggle with disclaimer vs additive per-material HSN/GST & IGST support.
+- **Tax / GST Policy (`R5-04` / `F11` — PENDING ACCOUNTANT APPROVAL)**: `sales-engine.ts` retains the simple `5%` intra-state toggle (`2.5%` CGST + `2.5%` SGST). **Accountant confirmation is still required before production use** — never represent GST settings as legally verified until obtained.
 
 ## Sync & Data Retention
 - Offline SQLite (`quarry.db`) is authoritative at all times.
-- Cloud sync (Supabase `MBM1`) must never alter business history silently.
-- **Open Policy Gate (`R5-01` / `F05`)**: Automatic cloud purge (`purgeOldSupabaseData()` 3d/30d) and local `purgeOldAuditLogs()` are **paused fail-closed** (`RETENTION_POLICY_REQUIRED`) on `c881066`. **Pending owner decision**: Option A (retain indefinitely) vs Option B (archive-before-prune by financial year).
+- Cloud sync (Supabase `MBM1`) must never alter business history silently and enforces `quarry_site_id = 'palakkad-main'` (`verifyQuarrySiteLock()`).
+- **Retention & Weekly Archival (`R5-01` / `F05` — CONFIRMED, implemented `P3.5`)**:
+  - Weekly cleanup moves eligible ordinary sales off the main active screen into a 3-month accessible archive (`archivedAt`) without deleting financial records.
+  - Owner-authorized permanent deletion after 3 months requires an explicit preview/confirmation of affected records and **never** runs automatically; customer credit ledgers, unpaid credit-linked sales, payments, advances, reversals, vehicle masters, and audit logs remain protected.
 
 ## Edit, Deletion & Authentication Policy (Retired `1177` & `RAID Mode`)
-- **Hardcoded PIN `1177` Retired**: Legacy static PIN `1177` (and `72dbe5c` default `"8888"`/`"7711"` PINs) are **retired**. Desktop operators authenticate via per-user scrypt-hashed `AppUser` accounts (`EMP1`/`EMP2` on `006_worker_identity.ts`), while production First-Run Owner-Authorized Enrollment + persistent lockout (`F10`) are slated for remediation (`[[REMEDIATION_PLAN_2026_11]]` `P2.6`/`P3.5`).
-- **Sale Edits & Deletes (`ChangeRequest` Approval Model)**:
+- **Hardcoded PIN `1177` Retired**: Legacy static PIN `1177` and plaintext `"8888"`/`"7711"` paths are retired (`F10`, `P3.5`). Desktop operators authenticate via per-user scrypt-hashed `AppUser` accounts (`EMP1`/`EMP2` on `006_worker_identity.ts`) with persistent SQLite failed-attempt lockouts and First-Run Owner-Authorized `/setup` commissioning.
+- **Sale Edits, Refunds & Voids (`ChangeRequest` Approval Model — `R5-03` / `F06` CONFIRMED)**:
   - Creating new sales requires **no** owner approval.
-  - Editing or deleting an existing sale creates a `ChangeRequest` (`007_change_requests.ts` + `008_change_request_fingerprint.ts`) reviewed by an owner (`JUDAH`, `VIJAI`, `AJAI`) via the Owner Dashboard `/approvals` queue (`submit_change_request_decision`) or owner-authorized control principal.
-  - **Open Policy Gate (`R5-03` / `F06`)**: Approved `DELETE` requests currently refuse apply (`"This operation is not implemented"`), and overpaid sale edit/refund vs original-day/today-dated adjustment semantics require owner sign-off (Option A recommended: additive compensating `SALE_VOIDED` void preserving `GEMINI.md` & `F04` immutability).
-- **`RAID Mode (Bulk Purge)` Permanently Retired (`F03`)**: `purgeNonGstSales` was an un-audited bulk destruction hazard on `72dbe5c` and is **permanently retired** on `c881066` (returns error, deletes 0 rows).
-- **Open Policy Gate (`R5-07` / `F10`)**: Pending owner confirmation on whether edits/deletes of collections, expenses, fuel, and boulder purchases also require `ChangeRequest` approval vs PIN-gated audit, and which roles may override opening cash/bank balances, void weighbridge tickets, or restore backups.
+  - Editing or deleting an existing sale creates a `ChangeRequest` (`007_change_requests.ts` + `008_change_request_fingerprint.ts`) reviewed by an owner (`JUDAH`, `VIJAI`, `AJAI`) via `/approvals` or owner-authorized control principal.
+  - **Ratified `3a`/`3b`/`3c` Semantics (`P3.5`, Migration `009`)**: Edits update the sale on its **original date** and recalculate Day Book (`3a`); overpaid reductions record explicit `REFUND` vs `ADVANCE` (`3b`); approved deletions mark the sale **`VOID`** (`voidedAt`, `voidReason`, `voidChangeRequestId`) with accounting reversal preserving original rows & history (`3c`).
+- **`RAID Mode (Bulk Purge)` Permanently Retired (`F03`)**: `purgeNonGstSales` returns an error and deletes 0 rows.
+- **Employee vs Owner Approval Split (`R5-07`, `R5-08` — CONFIRMED, implemented `P3.5`)**:
+  - `EMP1` / `EMP2` perform routine sales, collections, purchases, normal expenses, authorized party/vehicle selection, and routine same-day corrections without waiting for an owner.
+  - Owner approval is required for sale deletes/voids, closed/previous-day corrections, high-value/backdated changes (owner-configurable threshold in `global_settings.high_value_approval_threshold`), opening cash/bank overrides, sensitive settings, backup restores, and future weighbridge ticket voids. `MBM_SYNC_*` credentials use Windows DPAPI only.
 
-## Units, Seed Data & Launch Scope Gates (`R5-05`, `R5-06`, `R5-09`)
-- **Units (`R5-05`)**: `61ad321` preserves `CFT` on sales and rejects mixed `TONS`/`CFT` stock mutations. **Pending owner decision**: keep strict unit separation (`TONS` raw boulders vs `CFT` crushed aggregates — recommended) vs explicit material yield conversion factor.
-- **Default Materials & Clean Start (`R5-06`)**: Private quarry lists (101 vehicles, 24 parties, 15 employees, 2 suppliers) are emptied from code (`c881066` / Nov 13 ZIP). **Pending owner decision**: (a) keep the 7 default Palakkad materials (`6 MM`, `12 MM`, `20 MM`, `40 MM`, `DUST`, `MSAND`, `GSB`) vs start with 0 materials; (b) import the 99 private vehicles locally via authenticated CSV vs manual entry; (c) execute an audited pre-launch operational dummy-data cleanup (preserving migrations per `GEMINI.md`).
-- **Single-Quarry Scope (`R5-09` / `T21`)**: Pending confirmation of single-quarry Palakkad v2.5 launch with site-lock guard (`quarry_site_id = "palakkad-main"`) before multi-quarry `quarry_id` isolation in a post-launch milestone.
+## Units, Seed Data & Launch Scope (`R5-05`, `R5-06`, `R5-09` — CONFIRMED)
+- **Strict Unit Separation (`R5-05`)**: Current boulder purchases and aggregate sales operate in `CFT` with zero auto-conversion to `TONS`; future physical weighbridge integration will record `TONS` separately without estimating or converting units.
+- **Default Materials & Clean Start (`R5-06`)**: Keep the 7 editable default materials (`6 MM`, `12 MM`, `20 MM`, `40 MM`, `DUST`, `MSAND`, `GSB`), onboard the `99` private vehicles via one-time authenticated CSV import (never in git/installers), and execute a backed-up, audited dummy-data cleanup before Palakkad go-live preserving schemas/migrations.
+- **Single-Quarry Launch (`R5-09` / `T21`)**: Palakkad-only launch (`quarry_site_id = 'palakkad-main'` sync lock verified in `P3.7`); multi-quarry partitioning remains deferred post-launch.
 
 ## Derived Fields Policy
 - If a derived value is stored (e.g., `finalAmount`, `paidTotal`, `DayBook` closing balances), its source fields and formula are documented.
