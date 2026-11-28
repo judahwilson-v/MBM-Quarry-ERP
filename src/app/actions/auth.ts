@@ -1,38 +1,86 @@
 "use server";
 import { getSettingsWithSecrets } from "@/lib/settings/internal";
+import { getDb as getIdentityDb } from "@/lib/prisma";
+import { verifyPinHash, newSessionToken, SESSION_TTL_MS, ENROLLMENT_KEY, CONTROL_PRINCIPAL_KEY, OWNER_PRINCIPALS_KEY, isIdentitySetupCompatibilityMode } from "@/lib/identity/service";
 
-const failedAttempts = new Map<string, { count: number; lockedUntil: number }>();
 const MAX_ATTEMPTS = 5;
 const LOCKOUT_MS = 10 * 60 * 1000; // 10 minutes
+const GLOBAL_LOCKOUT_KEY = "lockout:global";
+const userLockoutKey = (key: string) => `lockout:user:${key}`;
+
+type LockoutRecord = { count: number; lockedUntil: number };
+
+async function readLockoutRecord(metaKey: string): Promise<LockoutRecord> {
+  const db = await getIdentityDb();
+  const row = await db.appMeta.findUnique({ where: { key: metaKey } });
+  if (!row?.value) return { count: 0, lockedUntil: 0 };
+  try {
+    const parsed = JSON.parse(row.value);
+    return {
+      count: typeof parsed?.count === "number" && Number.isFinite(parsed.count) ? parsed.count : 0,
+      lockedUntil:
+        typeof parsed?.lockedUntil === "number" && Number.isFinite(parsed.lockedUntil)
+          ? parsed.lockedUntil
+          : 0,
+    };
+  } catch {
+    return { count: 0, lockedUntil: 0 };
+  }
+}
+
+async function writeLockoutRecord(metaKey: string, rec: LockoutRecord): Promise<void> {
+  const db = await getIdentityDb();
+  await db.appMeta.upsert({
+    where: { key: metaKey },
+    update: { value: JSON.stringify(rec) },
+    create: { key: metaKey, value: JSON.stringify(rec) },
+  });
+}
+
+async function clearLockoutRecord(metaKey: string): Promise<void> {
+  const db = await getIdentityDb();
+  await db.appMeta.deleteMany({ where: { key: metaKey } });
+}
+
+async function checkLockout(metaKey: string): Promise<LockoutRecord> {
+  const rec = await readLockoutRecord(metaKey);
+  const now = Date.now();
+  if (now < rec.lockedUntil) {
+    const mins = Math.ceil((rec.lockedUntil - now) / 60000);
+    throw new Error(`Too many failed attempts. Try again in ${mins} minute(s).`);
+  }
+  if (rec.lockedUntil > 0 && now >= rec.lockedUntil) {
+    // Expired lockout resets counter for the fresh window
+    return { count: 0, lockedUntil: 0 };
+  }
+  return rec;
+}
+
+async function recordFailure(metaKey: string, rec: LockoutRecord): Promise<never | void> {
+  const newCount = rec.count + 1;
+  if (newCount >= MAX_ATTEMPTS) {
+    await writeLockoutRecord(metaKey, { count: newCount, lockedUntil: Date.now() + LOCKOUT_MS });
+    throw new Error(`Too many failed attempts. Try again in 10 minute(s).`);
+  }
+  await writeLockoutRecord(metaKey, { count: newCount, lockedUntil: rec.lockedUntil });
+}
 
 export async function verifyEditPassword(input: string, type: "edit" | "delete" = "edit") {
   if (!input || typeof input !== "string") return false;
 
-  const now = Date.now();
-  const attemptRecord = failedAttempts.get("global") || { count: 0, lockedUntil: 0 };
-  
-  if (now < attemptRecord.lockedUntil) {
-    const mins = Math.ceil((attemptRecord.lockedUntil - now) / 60000);
-    throw new Error(`Too many failed attempts. Try again in ${mins} minute(s).`);
-  }
+  const attemptRecord = await checkLockout(GLOBAL_LOCKOUT_KEY);
 
   const settings = await getSettingsWithSecrets();
   const target = type === "delete" ? settings?.deletePin : settings?.adminPin;
-  if (!target) return false; // no fallback/default PIN: unset means refuse
-  
+  if (!target || !target.trim()) return false; // no fallback/default PIN: unset means refuse
+
   if (input.trim() === target.trim()) {
-    failedAttempts.set("global", { count: 0, lockedUntil: 0 });
+    await clearLockoutRecord(GLOBAL_LOCKOUT_KEY);
     return true;
-  } else {
-    const newCount = attemptRecord.count + 1;
-    if (newCount >= MAX_ATTEMPTS) {
-      failedAttempts.set("global", { count: newCount, lockedUntil: now + LOCKOUT_MS });
-      throw new Error(`Too many failed attempts. Try again in 10 minute(s).`);
-    } else {
-      failedAttempts.set("global", { count: newCount, lockedUntil: attemptRecord.lockedUntil });
-    }
-    return false;
   }
+
+  await recordFailure(GLOBAL_LOCKOUT_KEY, attemptRecord);
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -40,30 +88,6 @@ export async function verifyEditPassword(input: string, type: "edit" | "delete" 
 // Credentials are scrypt-hashed (never plaintext, never synced, never logged).
 // Attribution comes from the server-resolved session, never from client input.
 // ---------------------------------------------------------------------------
-
-import { getDb as getIdentityDb } from "@/lib/prisma";
-import { verifyPinHash, newSessionToken, SESSION_TTL_MS, ENROLLMENT_KEY, CONTROL_PRINCIPAL_KEY, isIdentitySetupCompatibilityMode } from "@/lib/identity/service";
-
-const userAttempts = new Map<string, { count: number; lockedUntil: number }>();
-
-function checkUserLockout(key: string) {
-  const rec = userAttempts.get(key) || { count: 0, lockedUntil: 0 };
-  const now = Date.now();
-  if (now < rec.lockedUntil) {
-    const mins = Math.ceil((rec.lockedUntil - now) / 60000);
-    throw new Error(`Too many failed attempts. Try again in ${mins} minute(s).`);
-  }
-  return rec;
-}
-
-function recordUserFailure(key: string, rec: { count: number; lockedUntil: number }) {
-  const newCount = rec.count + 1;
-  if (newCount >= MAX_ATTEMPTS) {
-    userAttempts.set(key, { count: newCount, lockedUntil: Date.now() + LOCKOUT_MS });
-    throw new Error(`Too many failed attempts. Try again in 10 minute(s).`);
-  }
-  userAttempts.set(key, { count: newCount, lockedUntil: rec.lockedUntil });
-}
 
 // Server-side verification for the /admin diagnostics screen. The client
 // never receives the expected PIN; it submits an attempt and gets a boolean.
@@ -110,14 +134,15 @@ export async function login(name: string, pin: string) {
   try {
     if (!name || !pin) return { success: false as const, message: "Name and PIN are required." };
     const key = name.trim().toLowerCase();
-    const rec = checkUserLockout(key);
+    const lockKey = userLockoutKey(key);
+    const rec = await checkLockout(lockKey);
     const db = await getIdentityDb();
     const user = await db.appUser.findUnique({ where: { name: name.trim() } });
     if (!user || !user.active || !verifyPinHash(pin, user.pinSalt, user.pinHash)) {
-      recordUserFailure(key, rec);
+      await recordFailure(lockKey, rec);
       return { success: false as const, message: "Invalid name or PIN." };
     }
-    userAttempts.delete(key);
+    await clearLockoutRecord(lockKey);
     const token = newSessionToken();
     await db.authSession.create({
       data: { userId: user.id, token, expiresAt: new Date(Date.now() + SESSION_TTL_MS) },
@@ -141,8 +166,23 @@ export async function requirePrivilegedActor(token?: string | null): Promise<Act
   const actor = await resolveActor(token);
   if (!actor) throw new Error("A valid login session is required for privileged controls.");
   const db = await getIdentityDb();
-  const configured = await db.appMeta.findUnique({ where: { key: CONTROL_PRINCIPAL_KEY } });
-  if (!configured?.value || configured.value !== actor.id) {
+  const [configured, ownersRow] = await Promise.all([
+    db.appMeta.findUnique({ where: { key: CONTROL_PRINCIPAL_KEY } }),
+    db.appMeta.findUnique({ where: { key: OWNER_PRINCIPALS_KEY } }),
+  ]);
+  let authorizedIds: string[] = [];
+  if (ownersRow?.value) {
+    try {
+      const parsed = JSON.parse(ownersRow.value);
+      if (Array.isArray(parsed)) {
+        authorizedIds = parsed.filter((id): id is string => typeof id === "string" && id.length > 0);
+      }
+    } catch {
+      authorizedIds = [];
+    }
+  }
+  const isAuthorized = (configured?.value && configured.value === actor.id) || authorizedIds.includes(actor.id);
+  if (!isAuthorized) {
     throw new Error("Privileged controls are not configured for this login. Owner-authorized setup is required.");
   }
   return actor;

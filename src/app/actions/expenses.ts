@@ -9,6 +9,10 @@ import { triggerAutoSync } from "@/lib/sync/auto-sync";
 import { writeAuditEvent } from "@/lib/domain";
 import { emitFinancialEvent } from "@/lib/domain/financial-events";
 import { projectDayBookExpense, recalculateDayBook, getOrCreateDayBook } from "@/lib/domain/daybook";
+import {
+  appendSupersedingExpenseEvent,
+  cleanupExpenseFinancialHistory,
+} from "@/lib/domain/daybook/expense-history";
 import { verifyEditPassword, requireActor } from "@/app/actions/auth";
 import { validateWithSchema, ExpenseInputSchema, DeleteExpenseSchema } from "@/lib/validators/schemas";
 import { sanitizeError } from "@/lib/utils/sanitize-error";
@@ -131,33 +135,27 @@ export async function saveExpense(input: any, pin?: string, sessionToken?: strin
           if (before.expenseType.startsWith("EMPLOYEE_")) throw new Error("This expense comes from an employee ledger entry. The app does not yet support correcting that cash entry, and editing it here would disconnect it from the worker's balance. Please ask the administrator to review the record.");
         }
         const row = await tx.expense.update({ where: { id: validated.id }, data });
-        
-        const financialEvent = await tx.financialEvent.findFirst({ where: { entityId: validated.id } });
-        if (financialEvent) {
-          const updatedEvent = await tx.financialEvent.update({
-            where: { id: financialEvent.id },
-            data: { payload: { ...data, expenseDate: data.expenseDate.toISOString() } }
-          });
-          
-          // Keep the old projection target so a date move also refreshes its totals.
-          const previousProjection = await tx.dayBookExpenseEntry.findUnique({
-            where: { sourceEventId: updatedEvent.eventId },
-          });
-          const dayBook = await getOrCreateDayBook(tx, dayBookDate);
-          const projected = projectDayBookExpense(updatedEvent, dayBook.id);
-          await tx.dayBookExpenseEntry.upsert({
-            where: { sourceEventId: projected.sourceEventId },
-            update: projected,
-            create: projected,
-          });
-          await recalculateDayBook(tx, dayBook);
-          if (previousProjection && previousProjection.dayBookId !== dayBook.id) {
-            const previousBook = await tx.dayBook.findUnique({ where: { id: previousProjection.dayBookId } });
-            if (previousBook) await recalculateDayBook(tx, previousBook);
-          }
-        }
-        
-        await writeAuditEvent(tx, { entityName: "Expense", entityId: row.id, action: "update", role: actorName, before, after: row });
+
+        // F04: append superseding immutable EXPENSE_CREATED event instead of
+        // mutating the existing FinancialEvent row in place.
+        await appendSupersedingExpenseEvent(tx, {
+          entityId: validated.id,
+          dayBookDate,
+          payload: { ...data, expenseDate: data.expenseDate.toISOString() },
+          actorUserId: actor?.id ?? null,
+          actorName,
+        });
+
+        await writeAuditEvent(tx, {
+          entityName: "Expense",
+          entityId: row.id,
+          action: "update",
+          role: actorName,
+          actorUserId: actor?.id ?? null,
+          actorName,
+          before,
+          after: row,
+        });
         return row;
       }
 
@@ -171,6 +169,8 @@ export async function saveExpense(input: any, pin?: string, sessionToken?: strin
         eventType: "EXPENSE_CREATED",
         entityType: "Expense",
         entityId: row.id,
+        actorUserId: actor?.id ?? null,
+        actorName,
         payload: { ...data, expenseDate: data.expenseDate.toISOString() }
       });
 
@@ -183,7 +183,16 @@ export async function saveExpense(input: any, pin?: string, sessionToken?: strin
       });
       await recalculateDayBook(tx, dayBook);
 
-      await writeAuditEvent(tx, { entityName: "Expense", entityId: row.id, action: "create", role: actorName, before: null, after: row });
+      await writeAuditEvent(tx, {
+        entityName: "Expense",
+        entityId: row.id,
+        action: "create",
+        role: actorName,
+        actorUserId: actor?.id ?? null,
+        actorName,
+        before: null,
+        after: row,
+      });
       return row;
     })) };
   } catch (error) {
@@ -214,31 +223,24 @@ export async function deleteExpense(id: string, pin?: string, sessionToken?: str
       // the old amount while the Day Book loses the cash movement.
       if (row.expenseType.startsWith("EMPLOYEE_")) throw new Error("This expense comes from an employee ledger entry. The app does not yet support correcting that cash entry, and deleting it here would disconnect it from the worker's balance. Please ask the administrator to review the record.");
 
-      // Clean up financial event
-      const financialEvent = await tx.financialEvent.findFirst({ where: { entityId: id } });
-      const eventIdToDelete = financialEvent?.eventId;
-      if (financialEvent) await tx.financialEvent.delete({ where: { id: financialEvent.id } });
-
-      // Recalculate the books actually referenced by the projections. Inferring
-      // a date from Expense.expenseDate can target another key for legacy data.
-      const sourceIdsToDelete = [id, row.sourceEventId, eventIdToDelete].filter(Boolean) as string[];
-      const projections = await tx.dayBookExpenseEntry.findMany({
-        where: { sourceEventId: { in: sourceIdsToDelete } },
-      });
-      await tx.dayBookExpenseEntry.deleteMany({
-        where: { sourceEventId: { in: sourceIdsToDelete } }
+      await cleanupExpenseFinancialHistory(tx, {
+        expenseId: id,
+        candidateSourceIds: [row.sourceEventId],
       });
       await tx.expense.delete({ where: { id } });
-      const affectedBooks = await tx.dayBook.findMany({
-        where: { id: { in: [...new Set(projections.map((entry) => entry.dayBookId))] } },
-      });
-      for (const dayBook of affectedBooks) await recalculateDayBook(tx, dayBook);
 
-      try {
-        await writeAuditEvent(tx, { entityName: "Expense", entityId: id, action: "delete", role: actorName, before: row, after: null });
-      } catch {
-        console.warn(`[Audit Log Warning] Failed to write audit event for Expense deletion (ID: ${id})`);
-      }
+      // 9bu F-4: fail-closed audit — if the audit event cannot be written,
+      // the transaction rolls back and nothing is deleted.
+      await writeAuditEvent(tx, {
+        entityName: "Expense",
+        entityId: id,
+        action: "delete",
+        role: actorName,
+        actorUserId: actor?.id ?? null,
+        actorName,
+        before: row,
+        after: null,
+      });
       return row;
     })) };
   } catch (error) {

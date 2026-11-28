@@ -108,11 +108,11 @@ export async function getDashboardMetrics(now = new Date()) {
   ] = await Promise.all([
     db.outgoingSale.aggregate({
       _sum: { finalAmount: true },
-      where: { saleDate: { gte: todayStart, lt: tomorrowStart } },
+      where: { voidedAt: null, saleDate: { gte: todayStart, lt: tomorrowStart } },
     }),
     db.outgoingSale.aggregate({
       _sum: { finalAmount: true },
-      where: { saleDate: { gte: monthStart, lt: nextMonthStart } },
+      where: { voidedAt: null, saleDate: { gte: monthStart, lt: nextMonthStart } },
     }),
     db.incomingBoulder.aggregate({
       _sum: { amount: true },
@@ -138,7 +138,7 @@ export async function getDashboardMetrics(now = new Date()) {
       select: { id: true, partyId: true, partyName: true, balance: true, date: true, createdAt: true },
     }),
     db.outgoingSale.findMany({
-      where: { saleDate: { gte: sevenDayStart, lt: tomorrowStart } },
+      where: { voidedAt: null, saleDate: { gte: sevenDayStart, lt: tomorrowStart } },
       select: { saleDate: true, finalAmount: true },
     }),
     db.expense.findMany({

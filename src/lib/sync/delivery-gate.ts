@@ -20,7 +20,7 @@
  */
 
 import { SYNC_MODEL_CONFIG, type SyncModelName } from "./sync-config";
-import { CUTOVER_MODEL_MANIFEST, assertModelCutoverEligible } from "./cutover-manifest";
+import { assertModelCutoverEligible } from "./cutover-manifest";
 
 export type DeliveryMode = "legacy" | "shadow" | "outbox";
 

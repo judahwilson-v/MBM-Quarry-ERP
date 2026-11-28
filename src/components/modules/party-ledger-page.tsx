@@ -153,9 +153,15 @@ export function PartyLedgerPage() {
 
   async function handleDeleteEntry(entry: PartyLedgerEntry) {
     if (!selectedParty) return;
-    if (entry.type !== "PAYMENT_RECEIVED" && entry.type !== "PAYMENT_GIVEN") return;
-    
-    const typeLabel = entry.type === "PAYMENT_RECEIVED" ? "Collection" : "Payment";
+    if (
+      entry.type !== "PAYMENT_RECEIVED" &&
+      entry.type !== "CUSTOMER_ADVANCE" &&
+      entry.type !== "PAYMENT_GIVEN"
+    ) {
+      return;
+    }
+
+    const typeLabel = entry.type === "PAYMENT_GIVEN" ? "Payment" : "Collection";
     
     const password = await promptPassword(`Enter Admin/Delete PIN to remove this ${typeLabel}:`);
     if (!password) return;
@@ -164,7 +170,7 @@ export function PartyLedgerPage() {
     
     try {
         let __res;
-        if (entry.type === "PAYMENT_RECEIVED") {
+        if (entry.type === "PAYMENT_RECEIVED" || entry.type === "CUSTOMER_ADVANCE") {
           __res = await deletePartyCollection(entry.refId, password, getSessionToken() ?? undefined);
         } else {
           __res = await deletePartyPayment(entry.refId, password, getSessionToken() ?? undefined);
@@ -180,7 +186,14 @@ export function PartyLedgerPage() {
   }
 
   async function printReceipt(row: PartyLedgerEntry) {
-    const typeLabel = row.type === "PAYMENT_RECEIVED" ? "Receipt" : row.type === "PAYMENT_GIVEN" ? "Payment Voucher" : "Voucher";
+    const typeLabel =
+      row.type === "PAYMENT_RECEIVED"
+        ? "Receipt"
+        : row.type === "CUSTOMER_ADVANCE"
+          ? "Advance Receipt"
+          : row.type === "PAYMENT_GIVEN"
+            ? "Payment Voucher"
+            : "Voucher";
     const amount = row.creditAmount > 0 ? row.creditAmount : row.debitAmount;
     
     const html = `
@@ -526,7 +539,9 @@ export function PartyLedgerPage() {
                               </span>
                             </TableCell>
                             <TableCell className="print:hidden">
-                              {(entry.type === "PAYMENT_RECEIVED" || entry.type === "PAYMENT_GIVEN") && (
+                              {(entry.type === "PAYMENT_RECEIVED" ||
+                                entry.type === "CUSTOMER_ADVANCE" ||
+                                entry.type === "PAYMENT_GIVEN") && (
                                 <div className="flex items-center justify-end gap-1">
                                   <Button
                                     variant="ghost"

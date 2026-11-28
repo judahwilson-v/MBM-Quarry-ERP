@@ -9,6 +9,7 @@ import outboxFoundation from "./definitions/005_outbox_foundation";
 import workerIdentity from "./definitions/006_worker_identity";
 import changeRequests from "./definitions/007_change_requests";
 import changeRequestFingerprint from "./definitions/008_change_request_fingerprint";
+import saleVoidAndActorAudit from "./definitions/009_sale_void_and_actor_audit";
 
 // ---------------------------------------------------------------------------
 // Migration Registry
@@ -32,6 +33,7 @@ export const ALL_MIGRATIONS: Migration[] = [
   workerIdentity,   // v6: Local-only worker identity, sessions and app meta
   changeRequests,   // v7: Local-only edit/delete change request trail
   changeRequestFingerprint, // v8: Additive record-context fingerprint column
+  saleVoidAndActorAudit, // v9: Additive void/archive, advance/refund, actor, threshold & site columns
 ];
 
 export { runMigrations } from "./runner";

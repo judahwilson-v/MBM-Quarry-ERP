@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "repair/**", "remediation/**"]
   pull_request:
-    branches: [main]
+    branches: [main, "repair/**", "remediation/**"]
 
 jobs:
   test-and-build:
@@ -13,6 +13,22 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+
+      - name: Secret & private-data git guard
+        shell: pwsh
+        run: |
+          $tracked = git ls-files
+          $forbidden = $tracked | Where-Object {
+            ($_ -match '(^|/)\.env' -and $_ -notmatch '\.env\.example$') -or
+            $_ -match '\.(db|sqlite|sqlite3)(-wal|-shm)?$' -or
+            $_ -match 'sync-credentials\.enc$' -or
+            $_ -match 'production\.env$' -or
+            $_ -match '\.csv$'
+          }
+          if ($forbidden) {
+            Write-Error ("Forbidden private or credential artifact(s) tracked in git:`n" + ($forbidden -join "`n"))
+            exit 1
+          }
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -26,8 +42,43 @@ jobs:
       - name: Generate Prisma client
         run: npx prisma generate
 
-      - name: Run tests
+      - name: Validate Prisma schema
+        run: npx prisma validate
+
+      - name: Verify TypeScript types
+        run: npx tsc --noEmit
+
+      - name: Run ESLint
+        run: npm run lint
+
+      - name: Run unified test suite
         run: npm test
+
+      - name: Run phase verification scripts (P2-P7 offline)
+        shell: cmd
+        run: npm run phase2:verify && npm run phase3:verify && npm run phase4:verify && npm run phase5:verify && npm run phase6:verify && npm run phase7:verify
 
       - name: Build the app
         run: npm run build
+
+      - name: Validate build artifacts & zero bundled secrets
+        run: node scripts/validate-build.js
+
+      - name: Check build output for forbidden runtime artifacts
+        shell: pwsh
+        run: |
+          $leaked = @()
+          foreach ($dir in @('.next/standalone', 'prisma')) {
+            if (Test-Path $dir) {
+              $leaked += Get-ChildItem -Path $dir -Recurse -File -ErrorAction SilentlyContinue | Where-Object {
+                $_.Name -match '\.(db|sqlite|sqlite3)$' -or
+                ($_.Name -match '^\.env' -and $_.Name -ne '.env.example') -or
+                $_.Name -eq 'sync-credentials.enc' -or
+                $_.Name -eq 'production.env'
+              }
+            }
+          }
+          if ($leaked) {
+            Write-Error ("Forbidden runtime artifact(s) leaked in build outputs:`n" + ($leaked.FullName -join "`n"))
+            exit 1
+          }

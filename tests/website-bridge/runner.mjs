@@ -6,14 +6,14 @@ import { spawnSync } from 'node:child_process';
 // Each Vitest file owns a fresh synthetic DB. The retained independent suite
 // intentionally repeats earlier cases and must not share their identity keys.
 const root = process.cwd();
-if (fs.readFileSync('/proc/net/route', 'utf8').trim().split('\n').length > 1) {
+if (process.env.MBM_REQUIRE_NETNS === '1' && (!fs.existsSync('/proc/net/route') || fs.readFileSync('/proc/net/route', 'utf8').trim().split('\n').length > 1)) {
   throw Error('Network namespace required: run unshare -Urn node tests/website-bridge/runner.mjs');
 }
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mbm-website-bridge-'));
 const env = {
-  PATH: process.env.PATH, HOME: tmp, TMPDIR: tmp,
+  PATH: process.env.PATH, HOME: tmp, TMPDIR: tmp, TEMP: tmp, TMP: tmp,
   TZ: process.env.TZ || 'Asia/Kolkata',
-  NODE_OPTIONS: '--require=' + root + '/tests/money-correctness/network-deny.cjs',
+  NODE_OPTIONS: '--require=./tests/money-correctness/network-deny.cjs',
   DATABASE_URL: `file:${tmp}/unused.db`,
   MBM_BRIDGE_TEST_ROOT: tmp, MBM_BRIDGE_FIXTURE_SQL: path.join(tmp, 'fixture.sql'),
 };

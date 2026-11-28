@@ -25,7 +25,7 @@ export async function projectLedgerFromFinancialEvent(
   // of createdAt ties or replay/sync order. The marker - not any clock or
   // insertion order - decides which revision is current.
   const siblings = await tx.financialEvent.findMany({
-    where: { entityId: event.entityId, eventType: event.eventType },
+    where: { entityId: event.entityId, entityType: event.entityType },
   });
   const supersededBy = siblings.find(
     (e: FinancialEventRecord) =>
@@ -35,7 +35,13 @@ export async function projectLedgerFromFinancialEvent(
   if (supersededBy) return null;
 
   const projected = projectLedgerEntry({ event });
-  if (!projected) return null;
+  if (!projected) {
+    // E.g. SALE_VOIDED supersedes prior SALE_CREATED and removes active ledger projection
+    await tx.ledgerEntry.deleteMany({
+      where: { entityId: event.entityId, entityType: event.entityType, financialEventId: { not: event.eventId } },
+    });
+    return null;
+  }
   const entry = await tx.ledgerEntry.upsert({
     where: { financialEventId: projected.financialEventId },
     update: toLedgerCreateData(projected),
@@ -50,7 +56,7 @@ export async function projectLedgerFromFinancialEvent(
   // createdAt timestamps or replay/sync order can never resurrect an old
   // revision; the row cleanup below stays as defence in depth.
   await tx.ledgerEntry.deleteMany({
-    where: { entityId: event.entityId, eventType: event.eventType, financialEventId: { not: event.eventId } },
+    where: { entityId: event.entityId, entityType: event.entityType, financialEventId: { not: event.eventId } },
   });
   return entry;
 }

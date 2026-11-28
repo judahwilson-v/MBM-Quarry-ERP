@@ -68,6 +68,7 @@ type PartyCollectionSummary = {
   totalCredit: number;
   collected: number;
   outstanding: number;
+  customerAdvance?: number;
 };
 
 type PartyCollectionRow = {
@@ -588,16 +589,19 @@ export function PartyCollectionPage() {
     if (visibleSummary.length === 0) return;
     
     let totalOutstanding = 0;
+    let totalAdvance = 0;
     let totalCollected = 0;
     let totalCredit = 0;
 
     const excelData = visibleSummary.map(row => {
       totalOutstanding += row.outstanding;
+      totalAdvance += row.customerAdvance ?? 0;
       totalCollected += row.collected;
       totalCredit += row.totalCredit;
       return {
         "Party Name": row.partyName,
         "Outstanding": row.outstanding,
+        "Customer Advance": row.customerAdvance ?? 0,
         "Collected": row.collected,
         "Total Credit": row.totalCredit
       };
@@ -606,6 +610,7 @@ export function PartyCollectionPage() {
     excelData.push({
       "Party Name": "TOTAL",
       "Outstanding": totalOutstanding,
+      "Customer Advance": totalAdvance,
       "Collected": totalCollected,
       "Total Credit": totalCredit
     });
@@ -660,6 +665,7 @@ export function PartyCollectionPage() {
               <TableRow>
                 <TableHead>Party Name</TableHead>
                 <TableHead className="text-right">Outstanding</TableHead>
+                <TableHead className="text-right">Customer Advance</TableHead>
                 <TableHead className="text-right">Collected</TableHead>
                 <TableHead className="text-right">Total Credit</TableHead>
               </TableRow>
@@ -673,6 +679,13 @@ export function PartyCollectionPage() {
                 >
                   <TableCell className="font-medium">{row.partyName}</TableCell>
                   <TableCell className="number-cell">{formatCurrency(row.outstanding)}</TableCell>
+                  <TableCell className="number-cell">
+                    {(row.customerAdvance ?? 0) > 0 ? (
+                      <span className="font-medium text-emerald-700">{formatCurrency(row.customerAdvance ?? 0)}</span>
+                    ) : (
+                      "-"
+                    )}
+                  </TableCell>
                   <TableCell className="number-cell">{formatCurrency(row.collected)}</TableCell>
                   <TableCell className="number-cell">{formatCurrency(row.totalCredit)}</TableCell>
                 </TableRow>

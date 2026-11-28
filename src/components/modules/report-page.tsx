@@ -166,12 +166,13 @@ export function ReportPage({ data }: { data: ReportData }) {
       data.print.partyStatements.map((p) => [
         p.partyName,
         formatCurrency(
-          p.sales.reduce((sum, s) => sum + Number(s.remainingCredit ?? 0), 0)
+          p.totalCredit ?? p.sales.reduce((sum, s) => sum + Number(s.remainingCredit ?? 0), 0)
         ),
         formatCurrency(
-          p.collections.reduce((sum, c) => sum + Number(c.totalAmount ?? 0), 0)
+          p.collected ?? p.collections.reduce((sum, c) => sum + Number(c.totalAmount ?? 0), 0)
         ),
         formatCurrency(p.outstanding),
+        formatCurrency(p.customerAdvance ?? 0),
       ]),
     [data.print.partyStatements]
   );
@@ -261,7 +262,7 @@ export function ReportPage({ data }: { data: ReportData }) {
           {/* Party Statement / Outstanding Summary */}
           <Section title="Party Statement — Outstanding Summary">
             <DataTable
-              headers={["Party Name", "Total Credit (₹)", "Total Collected (₹)", "Outstanding (₹)"]}
+              headers={["Party Name", "Total Credit (₹)", "Total Collected (₹)", "Outstanding (₹)", "Customer Advance (₹)"]}
               rows={partyOutstandingRows}
               emptyMessage="No party credit data."
             />

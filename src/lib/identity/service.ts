@@ -27,10 +27,20 @@ export function newSessionToken(): string {
 export const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 export const ENROLLMENT_KEY = "worker_enrollment_completed";
 
-// No UI or server action sets this key in the prototype. An eventual owner-
-// authorized enrollment workflow must supply it; first/any user and role labels
-// confer no control authority. Synthetic tests seed it directly in their DB.
+// Primary control principal + owner-provisioned allowlist (populated strictly
+// during owner-authorized bootstrapFirstRunIdentity, never from role labels).
 export const CONTROL_PRINCIPAL_KEY = "owner_authorized_control_principal_id";
+export const OWNER_PRINCIPALS_KEY = "owner_authorized_principal_ids";
+
+export function verifySetupBootToken(provided?: string | null): boolean {
+  const expected = process.env.MBM_SETUP_BOOT_TOKEN;
+  if (!expected || expected.length < 16 || !provided || typeof provided !== "string") {
+    return false;
+  }
+  const a = Buffer.from(provided);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
 
 export function isIdentitySetupCompatibilityMode(): boolean {
   return process.env.NODE_ENV === "development" ||

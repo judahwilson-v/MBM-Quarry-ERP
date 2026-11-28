@@ -3,7 +3,18 @@
 import { getDb } from "@/lib/prisma";
 import { verifyEditPassword, isEnrollmentComplete, requirePrivilegedActor } from "@/app/actions/auth";
 import { writeAuditEvent } from "@/lib/domain";
-import { ENROLLMENT_KEY, CONTROL_PRINCIPAL_KEY, hashPin, isIdentitySetupCompatibilityMode } from "@/lib/identity/service";
+import { stripCredentialFields } from "@/lib/settings/internal";
+import { enqueueOutboxEvent } from "@/lib/sync/outbox";
+import { sanitizeError } from "@/lib/utils/sanitize-error";
+import {
+  ENROLLMENT_KEY,
+  CONTROL_PRINCIPAL_KEY,
+  OWNER_PRINCIPALS_KEY,
+  hashPin,
+  verifySetupBootToken,
+  isIdentitySetupCompatibilityMode,
+} from "@/lib/identity/service";
+import { WEBSITE_MAPPING_PREFIX } from "@/lib/website/decision-bridge";
 
 // User changes after development/test bootstrap require a configured
 // owner-authorized control principal, a valid session, and the admin PIN.
@@ -89,9 +100,27 @@ export async function setUserActive(id: string, active: boolean, adminPin?: stri
       const user = await tx.appUser.findUnique({ where: { id } });
       if (!user) throw new Error("User not found.");
       if (!active) {
-        const principal = await tx.appMeta.findUnique({ where: { key: CONTROL_PRINCIPAL_KEY } });
+        const [principal, ownersMeta] = await Promise.all([
+          tx.appMeta.findUnique({ where: { key: CONTROL_PRINCIPAL_KEY } }),
+          tx.appMeta.findUnique({ where: { key: OWNER_PRINCIPALS_KEY } }),
+        ]);
         if (principal?.value === id) {
           throw new Error("Cannot deactivate the configured control identity. Owner-authorized recovery is not configured.");
+        }
+        if (ownersMeta?.value) {
+          try {
+            const ownerIds: string[] = JSON.parse(ownersMeta.value);
+            if (Array.isArray(ownerIds) && ownerIds.includes(id)) {
+              const otherActiveOwners = await tx.appUser.count({
+                where: { id: { in: ownerIds.filter((oid) => oid !== id) }, active: true },
+              });
+              if (otherActiveOwners === 0) {
+                throw new Error("Cannot deactivate the last active owner principal.");
+              }
+            }
+          } catch (e: any) {
+            if (e?.message?.includes("last active owner")) throw e;
+          }
         }
         // Deactivating the last active user would lock out all privileged
         // control (and must never reopen setup mode). Refuse it outright.
@@ -110,5 +139,276 @@ export async function setUserActive(id: string, active: boolean, adminPin?: stri
     return { success: true as const };
   } catch (error: any) {
     return { success: false as const, message: error?.message || "Could not update user." };
+  }
+}
+
+export type BootstrapOwnerAccount = {
+  name: string;
+  pin: string;
+  supabaseUid?: string | null;
+};
+
+export type BootstrapWorkerAccount = {
+  name: string;
+  pin: string;
+};
+
+export type BootstrapFirstRunInput = {
+  bootToken?: string | null;
+  quarryName: string;
+  gstNumber?: string;
+  adminPin: string;
+  deletePin: string;
+  controlPrincipal: BootstrapOwnerAccount;
+  additionalOwners?: BootstrapOwnerAccount[];
+  workers: BootstrapWorkerAccount[];
+  quarrySiteId?: string;
+};
+
+export async function getBootstrapStatus() {
+  try {
+    const enrolled = await isEnrollmentComplete();
+    return {
+      enrolled,
+      compatibilityMode: isIdentitySetupCompatibilityMode(),
+      hasBootTokenConfigured: Boolean(process.env.MBM_SETUP_BOOT_TOKEN && process.env.MBM_SETUP_BOOT_TOKEN.length >= 16),
+    };
+  } catch {
+    return {
+      enrolled: false,
+      compatibilityMode: isIdentitySetupCompatibilityMode(),
+      hasBootTokenConfigured: false,
+    };
+  }
+}
+
+/**
+ * Production-safe first-run commissioning (P2.6 + P3.5 + R5-08 + R5-09).
+ * Atomically provisions GlobalSettings, JUDAH (control principal), co-owners
+ * (VIJAI/AJAI), website approver mappings, EMP1/EMP2 workers, quarry site lock,
+ * and ENROLLMENT_KEY, then locks closed permanently.
+ */
+export async function bootstrapFirstRunIdentity(input: BootstrapFirstRunInput) {
+  try {
+    if (await isEnrollmentComplete()) {
+      throw new Error("Initial system setup is already complete. Bootstrap is permanently locked.");
+    }
+
+    const expectedBootConfigured = Boolean(process.env.MBM_SETUP_BOOT_TOKEN && process.env.MBM_SETUP_BOOT_TOKEN.length >= 16);
+    if (!isIdentitySetupCompatibilityMode() || expectedBootConfigured) {
+      if (!verifySetupBootToken(input?.bootToken)) {
+        throw new Error("A valid one-time setup bootstrap token is required to commission this installation.");
+      }
+    }
+
+    const quarryName = input?.quarryName?.trim();
+    const gstNumber = input?.gstNumber?.trim() ?? "";
+    const adminPin = input?.adminPin?.trim() ?? "";
+    const deletePin = input?.deletePin?.trim() ?? "";
+    const quarrySiteId = (input?.quarrySiteId?.trim() || "palakkad-main").toLowerCase();
+
+    if (!quarryName) throw new Error("Quarry name is required.");
+    if (adminPin.length < 4 || deletePin.length < 4) {
+      throw new Error("Owner edit and delete PINs must each be at least 4 characters.");
+    }
+    if (!input?.controlPrincipal?.name?.trim() || !input?.controlPrincipal?.pin || input.controlPrincipal.pin.length < 4) {
+      throw new Error("Primary owner account name and PIN (at least 4 digits) are required.");
+    }
+    if (!Array.isArray(input.workers) || input.workers.length === 0) {
+      throw new Error("At least one operator account (e.g. EMP1) is required.");
+    }
+
+    const ownerAccounts = [input.controlPrincipal, ...(input.additionalOwners ?? [])].map((o) => ({
+      name: o.name?.trim() ?? "",
+      pin: o.pin ?? "",
+      supabaseUid: o.supabaseUid?.trim() || null,
+    }));
+    const workerAccounts = input.workers.map((w) => ({
+      name: w.name?.trim() ?? "",
+      pin: w.pin ?? "",
+    }));
+
+    const seenNames = new Set<string>();
+    for (const acc of [...ownerAccounts, ...workerAccounts]) {
+      if (!acc.name) throw new Error("All user accounts must have a name.");
+      if (!acc.pin || acc.pin.length < 4) {
+        throw new Error(`Account "${acc.name}" PIN must be at least 4 digits.`);
+      }
+      const lower = acc.name.toLowerCase();
+      if (seenNames.has(lower)) {
+        throw new Error(`Duplicate account name: "${acc.name}".`);
+      }
+      seenNames.add(lower);
+    }
+
+    for (const owner of ownerAccounts) {
+      if (owner.supabaseUid && !/^[A-Za-z0-9_-]{1,128}$/.test(owner.supabaseUid)) {
+        throw new Error(`Invalid website Supabase UID format for owner "${owner.name}".`);
+      }
+    }
+
+    const db = await getDb();
+    const summary = await db.$transaction(async (tx) => {
+      const already = await tx.appMeta.findUnique({ where: { key: ENROLLMENT_KEY } });
+      if (already?.value === "true") {
+        throw new Error("Initial system setup is already complete. Bootstrap is permanently locked.");
+      }
+
+      const settings = await tx.globalSettings.upsert({
+        where: { id: "default" },
+        update: {
+          quarryName,
+          gstNumber,
+          adminPin,
+          deletePin,
+          quarrySiteId,
+        },
+        create: {
+          id: "default",
+          quarryName,
+          gstNumber,
+          address: "",
+          phone: "",
+          defaultPrinter: "",
+          backupFolder: "",
+          adminPin,
+          deletePin,
+          quarrySiteId,
+          enableWeighbridge: false,
+          enableFleetMaintenance: false,
+          enableCustomerPortal: false,
+          enableCreditLocks: false,
+        },
+      });
+
+      const createdOwners: Array<{ id: string; name: string; role: string; supabaseUid: string | null }> = [];
+      for (const owner of ownerAccounts) {
+        const { hash, salt } = hashPin(owner.pin);
+        const row = await tx.appUser.create({
+          data: {
+            name: owner.name,
+            pinHash: hash,
+            pinSalt: salt,
+            role: "owner",
+            active: true,
+          },
+        });
+        createdOwners.push({ id: row.id, name: row.name, role: row.role, supabaseUid: owner.supabaseUid });
+      }
+
+      const controlUser = createdOwners[0];
+      const createdWorkers: Array<{ id: string; name: string; role: string }> = [];
+      for (const worker of workerAccounts) {
+        const { hash, salt } = hashPin(worker.pin);
+        const row = await tx.appUser.create({
+          data: {
+            name: worker.name,
+            pinHash: hash,
+            pinSalt: salt,
+            role: "worker",
+            active: true,
+          },
+        });
+        createdWorkers.push({ id: row.id, name: row.name, role: row.role });
+      }
+
+      // Bind primary control principal & authorized co-owners
+      await tx.appMeta.upsert({
+        where: { key: CONTROL_PRINCIPAL_KEY },
+        update: { value: controlUser.id },
+        create: { key: CONTROL_PRINCIPAL_KEY, value: controlUser.id },
+      });
+      await tx.appMeta.upsert({
+        where: { key: OWNER_PRINCIPALS_KEY },
+        update: { value: JSON.stringify(createdOwners.map((o) => o.id)) },
+        create: { key: OWNER_PRINCIPALS_KEY, value: JSON.stringify(createdOwners.map((o) => o.id)) },
+      });
+
+      // Bind website owner mappings (exact 4 sorted keys active,id,name,version per owner-mapping.ts)
+      for (const owner of createdOwners) {
+        if (owner.supabaseUid) {
+          const mapping = JSON.stringify({
+            active: true,
+            id: owner.id,
+            name: owner.name,
+            version: 1,
+          });
+          await tx.appMeta.upsert({
+            where: { key: `${WEBSITE_MAPPING_PREFIX}${owner.supabaseUid}` },
+            update: { value: mapping },
+            create: { key: `${WEBSITE_MAPPING_PREFIX}${owner.supabaseUid}`, value: mapping },
+          });
+        }
+      }
+
+      // Single-quarry lock (R5-09) and permanent enrollment seal
+      await tx.appMeta.upsert({
+        where: { key: "quarry_site_id" },
+        update: { value: quarrySiteId },
+        create: { key: "quarry_site_id", value: quarrySiteId },
+      });
+      await tx.appMeta.upsert({
+        where: { key: ENROLLMENT_KEY },
+        update: { value: "true" },
+        create: { key: ENROLLMENT_KEY, value: "true" },
+      });
+
+      await writeAuditEvent(tx, {
+        entityName: "GlobalSettings",
+        entityId: settings.id,
+        action: "create",
+        role: controlUser.name,
+        actorUserId: controlUser.id,
+        actorName: controlUser.name,
+        after: stripCredentialFields(settings),
+      });
+      await enqueueOutboxEvent(tx, {
+        entityType: "GlobalSettings",
+        entityId: settings.id,
+        operation: "create",
+        payload: stripCredentialFields(settings),
+      });
+
+      for (const u of [...createdOwners, ...createdWorkers]) {
+        await writeAuditEvent(tx, {
+          entityName: "AppUser",
+          entityId: u.id,
+          action: "create",
+          role: controlUser.name,
+          actorUserId: controlUser.id,
+          actorName: controlUser.name,
+          after: { id: u.id, name: u.name, role: u.role, active: true },
+        });
+      }
+
+      await writeAuditEvent(tx, {
+        entityName: "FirstRunBootstrap",
+        entityId: controlUser.id,
+        action: "create",
+        role: controlUser.name,
+        actorUserId: controlUser.id,
+        actorName: controlUser.name,
+        after: {
+          quarrySiteId,
+          ownersProvisioned: createdOwners.map((o) => o.name),
+          workersProvisioned: createdWorkers.map((w) => w.name),
+          websiteBindingsCount: createdOwners.filter((o) => !!o.supabaseUid).length,
+        },
+      });
+
+      return {
+        controlPrincipalId: controlUser.id,
+        ownersCreated: createdOwners.map((o) => ({ id: o.id, name: o.name, role: o.role })),
+        workersCreated: createdWorkers.map((w) => ({ id: w.id, name: w.name, role: w.role })),
+        quarrySiteId,
+      };
+    });
+
+    return { success: true as const, ...summary };
+  } catch (error: any) {
+    return {
+      success: false as const,
+      message: sanitizeError(error, "Could not complete first-run system setup."),
+    };
   }
 }

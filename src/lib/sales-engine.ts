@@ -1,3 +1,5 @@
+import { toPaise, fromPaise, roundMoney } from "@/lib/domain/money";
+
 export type DiscountType = "percentage" | "fixed";
 
 export type SalesMasterVehicle = {
@@ -71,10 +73,6 @@ export type SalesEngineDeps = {
   vehicle?: SalesMasterVehicle | null;
   material?: SalesMasterMaterial | null;
 };
-
-function roundMoney(value: number) {
-  return Math.round((value + Number.EPSILON) * 100) / 100;
-}
 
 function normalizeVehicleNumber(value: string) {
   return value.trim().replace(/\s+/g, " ").toUpperCase();
@@ -165,36 +163,49 @@ export function deriveSalesEngine(draft: SalesDraft, deps: SalesEngineDeps) {
   if (discountValue < 0) throw new Error("Discount cannot be negative.");
   if (!["percentage", "fixed"].includes(draft.discountType)) throw new Error("Discount type is invalid.");
 
-  const amount = roundMoney(qty * ratePerCft);
-  const discountAmount =
-    draft.discountType === "percentage" ? roundMoney((amount * discountValue) / 100) : roundMoney(discountValue);
-  if (discountAmount > amount) throw new Error("Discount cannot be greater than amount.");
-  if (discountAmount > 0 && !cleanText(draft.remarks)) {
+  const amountPaise = toPaise(qty * ratePerCft);
+  const amount = fromPaise(amountPaise);
+  const discountAmountPaise =
+    draft.discountType === "percentage"
+      ? toPaise((amount * discountValue) / 100)
+      : toPaise(discountValue);
+  const discountAmount = fromPaise(discountAmountPaise);
+  if (discountAmountPaise > amountPaise) throw new Error("Discount cannot be greater than amount.");
+  if (discountAmountPaise > 0 && !cleanText(draft.remarks)) {
     throw new Error("Remarks are required when a discount is applied.");
   }
 
-  const subtotal = roundMoney(amount - discountAmount);
-  
+  const subtotalPaise = amountPaise - discountAmountPaise;
+  const subtotal = fromPaise(subtotalPaise);
+
   const gstEnabled = draft.gstEnabled ?? false;
-  const gstRate = 5; // 5% total
+  // R5-04: Provisional 5% intra-state split (2.5% CGST + 2.5% SGST) pending
+  // accountant confirmation before production launch.
+  const gstRate = 5;
   let sgst = 0;
   let cgst = 0;
   let gstAmount = 0;
-  
+  let gstAmountPaise = 0;
+
   if (gstEnabled) {
-    gstAmount = roundMoney((subtotal * gstRate) / 100);
-    sgst = roundMoney(gstAmount / 2);
-    cgst = roundMoney(gstAmount / 2);
-    // ensure sgst + cgst strictly equals gstAmount if there are rounding diffs
-    if (sgst + cgst !== gstAmount) {
-        cgst = roundMoney(gstAmount - sgst);
-    }
+    gstAmountPaise = toPaise((subtotal * gstRate) / 100);
+    const sgstPaise = Math.round(gstAmountPaise / 2);
+    const cgstPaise = gstAmountPaise - sgstPaise;
+    gstAmount = fromPaise(gstAmountPaise);
+    sgst = fromPaise(sgstPaise);
+    cgst = fromPaise(cgstPaise);
   }
 
-  const finalAmount = roundMoney(subtotal + gstAmount);
-  const paidTotal = roundMoney(cashPaid + bankPaid + gPayPaid);
-  if (paidTotal > finalAmount) throw new Error("Payment cannot exceed final amount.");
-  const remainingCredit = roundMoney(finalAmount - paidTotal);
+  const finalAmountPaise = subtotalPaise + gstAmountPaise;
+  const finalAmount = fromPaise(finalAmountPaise);
+  const paidTotalPaise = toPaise(cashPaid) + toPaise(bankPaid) + toPaise(gPayPaid);
+  const paidTotal = fromPaise(paidTotalPaise);
+  if (paidTotalPaise > finalAmountPaise && !(draft as any).allowCorrectionOverpayment) {
+    throw new Error("Payment cannot exceed final amount.");
+  }
+  const remainingCredit = paidTotalPaise >= finalAmountPaise
+    ? 0
+    : fromPaise(finalAmountPaise - paidTotalPaise);
 
   return {
     saleDate: parseDateInput(draft.saleDate),

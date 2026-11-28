@@ -23,7 +23,7 @@ import {
   Cloud, CloudOff, RefreshCw, AlertCircle,
   CheckCircle2, Clock, ServerCrash,
   ArrowUpCircle, AlertTriangle, Download, ArrowLeftRight,
-  Lock, FileDown, RotateCcw, Activity, Inbox
+  Lock, FileDown, RotateCcw, Inbox
 } from "lucide-react";
 
 type SyncData = Awaited<ReturnType<typeof fetchDetailedSyncStatus>>;

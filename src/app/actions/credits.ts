@@ -22,10 +22,7 @@ import {
 import { getOrCreateDayBook, recalculateDayBook } from "@/lib/domain/daybook";
 import { sanitizeError } from "@/lib/utils/sanitize-error";
 import { businessTimestampForWrite } from "@/lib/domain/daybook/business-date";
-
-function roundMoney(value: number) {
-  return Math.round((value + Number.EPSILON) * 100) / 100;
-}
+import { toPaise, fromPaise, roundMoney } from "@/lib/domain/money";
 
 const dateTimeKeys = new Set(["createdAt", "updatedAt", "saleDate", "date", "expectedDueDate"]);
 
@@ -64,17 +61,51 @@ async function runTx<T>(txFn: (tx: Prisma.TransactionClient) => Promise<T>): Pro
 
 export async function listPartyCreditSummary() {
   const db = await getDb();
-  const rows = await db.partyCredit.findMany({ orderBy: { partyName: "asc" } });
-  const summary = new Map<string, { partyName: string; totalCredit: number; truckCount: number }>();
+  const [creditSales, legacyRows] = await Promise.all([
+    db.outgoingSale.findMany({
+      where: { voidedAt: null, remainingCredit: { gt: 0 } },
+      select: { id: true, partyName: true, remainingCredit: true },
+    }),
+    db.partyCredit.findMany({
+      where: { status: { not: "voided" } },
+      orderBy: { partyName: "asc" },
+    }),
+  ]);
 
-  for (const row of rows) {
-    const current = summary.get(row.partyName) ?? { partyName: row.partyName, totalCredit: 0, truckCount: 0 };
-    current.totalCredit = roundMoney(current.totalCredit + row.amount);
+  const seenSaleIds = new Set<string>();
+  const summary = new Map<string, { partyName: string; totalCreditPaise: number; truckCount: number }>();
+
+  for (const sale of creditSales) {
+    seenSaleIds.add(sale.id);
+    const current = summary.get(sale.partyName) ?? {
+      partyName: sale.partyName,
+      totalCreditPaise: 0,
+      truckCount: 0,
+    };
+    current.totalCreditPaise += toPaise(sale.remainingCredit);
+    current.truckCount += 1;
+    summary.set(sale.partyName, current);
+  }
+
+  for (const row of legacyRows) {
+    if (row.saleId && seenSaleIds.has(row.saleId)) continue;
+    const current = summary.get(row.partyName) ?? {
+      partyName: row.partyName,
+      totalCreditPaise: 0,
+      truckCount: 0,
+    };
+    current.totalCreditPaise += toPaise(row.amount);
     current.truckCount += 1;
     summary.set(row.partyName, current);
   }
 
-  return Array.from(summary.values()).sort((a, b) => a.partyName.localeCompare(b.partyName));
+  return Array.from(summary.values())
+    .map((s) => ({
+      partyName: s.partyName,
+      totalCredit: fromPaise(s.totalCreditPaise),
+      truckCount: s.truckCount,
+    }))
+    .sort((a, b) => a.partyName.localeCompare(b.partyName));
 }
 
 
@@ -134,7 +165,14 @@ export async function savePartyCollection(input: any, sessionToken?: string) {
       await runTx(async (tx: Prisma.TransactionClient) => {
         const party = await tx.party.findFirst({ where: { partyName: { equals: partyName } } });
         if (!party) throw new Error("Party not found.");
-        
+
+        const priorSummaries = await getPartySummary(tx);
+        const priorSummary = priorSummaries.find((s) => s.partyName === party.partyName);
+        const outstandingBeforePaise = Math.max(0, toPaise(priorSummary?.outstanding ?? 0));
+        const totalPaise = toPaise(totalAmount);
+        const advancePaise = Math.max(0, totalPaise - outstandingBeforePaise);
+        const advanceAmount = fromPaise(advancePaise);
+
         const collection = await tx.partyCollection.create({
           data: {
             partyId: party.id,
@@ -144,6 +182,8 @@ export async function savePartyCollection(input: any, sessionToken?: string) {
             bankPaid,
             gPayPaid,
             totalAmount,
+            advanceAmount,
+            refundAmount: 0,
             remarks: validated.remarks ?? null,
             sourceEventId: "temp-" + Date.now() + "-" + Math.random(),
           }
@@ -162,6 +202,7 @@ export async function savePartyCollection(input: any, sessionToken?: string) {
             bankPaid,
             gPayPaid,
             totalAmount,
+            advanceAmount,
             remarks: validated.remarks ?? null,
           },
         });
@@ -184,15 +225,6 @@ export async function savePartyCollection(input: any, sessionToken?: string) {
     return { success: false, error: sanitizeError(error) };
   }
 }
-
-async function getPartyOutstandingBalance(tx: Prisma.TransactionClient, partyId: string) {
-  const ledger = await tx.partyLedger.findFirst({
-    where: { partyId },
-    orderBy: [{ date: "desc" }, { createdAt: "desc" }]
-  });
-  return ledger ? ledger.balance : 0;
-}
-
 
 export async function savePartyPayment(input: any, sessionToken?: string) {
   try {
@@ -294,11 +326,9 @@ export async function deletePartyCollection(id: string, pin?: string, sessionTok
         if (p) await recalculatePartyLedger(tx, collection.partyId);
       }
 
-      try {
-        await writeAuditEvent(tx, { entityName: "PartyCollection", entityId: id, action: "delete", role: actorName, before: collection });
-      } catch {
-        console.warn(`[Audit Log Warning] Failed to write audit event for PartyCollection deletion (ID: ${id})`);
-      }
+      // 9bu F-4: fail-closed audit — if the audit event cannot be written,
+      // the transaction rolls back and nothing is deleted.
+      await writeAuditEvent(tx, { entityName: "PartyCollection", entityId: id, action: "delete", role: actorName, before: collection });
     });
     return { success: true };
   } catch (error) {
@@ -337,11 +367,9 @@ export async function deletePartyPayment(id: string, pin?: string, sessionToken?
         if (p) await recalculatePartyLedger(tx, payment.partyId);
       }
 
-      try {
-        await writeAuditEvent(tx, { entityName: "PartyPayment", entityId: id, action: "delete", role: actorName, before: payment });
-      } catch {
-        console.warn(`[Audit Log Warning] Failed to write audit event for PartyPayment deletion (ID: ${id})`);
-      }
+      // 9bu F-4: fail-closed audit — if the audit event cannot be written,
+      // the transaction rolls back and nothing is deleted.
+      await writeAuditEvent(tx, { entityName: "PartyPayment", entityId: id, action: "delete", role: actorName, before: payment });
     });
     return { success: true };
   } catch (error) {
@@ -393,7 +421,9 @@ export async function listPartyLedgerEntries(partyId: string) {
     orderBy: [{ date: "desc" }, { createdAt: "desc" }],
   });
 
-  const collectionIds = rows.filter((r: any) => r.type === "PAYMENT_RECEIVED").map((r: any) => r.refId);
+  const collectionIds = rows
+    .filter((r: any) => r.type === "PAYMENT_RECEIVED" || r.type === "CUSTOMER_ADVANCE")
+    .map((r: any) => r.refId);
   const paymentIds = rows.filter((r: any) => r.type === "PAYMENT_GIVEN").map((r: any) => r.refId);
   const saleIds = rows.filter((r: any) => r.type === "SALE").map((r: any) => r.refId);
   const purchaseIds = rows.filter((r: any) => r.type === "PURCHASE").map((r: any) => r.refId);
@@ -415,7 +445,7 @@ export async function listPartyLedgerEntries(partyId: string) {
     let bankPaid = 0;
     let gPayPaid = 0;
 
-    if (row.type === "PAYMENT_RECEIVED") {
+    if (row.type === "PAYMENT_RECEIVED" || row.type === "CUSTOMER_ADVANCE") {
       const ref = collectionMap.get(row.refId);
       if (ref) { cashPaid = ref.cashPaid; bankPaid = ref.bankPaid; gPayPaid = ref.gPayPaid; }
     } else if (row.type === "PAYMENT_GIVEN") {
@@ -498,11 +528,9 @@ export async function deleteOtherCredit(id: string, pin?: string, sessionToken?:
       const before = await tx.otherCredit.findUnique({ where: { id } });
       if (!before) return;
       await tx.otherCredit.delete({ where: { id } });
-      try {
-        await writeAuditEvent(tx, { entityName: "OtherCredit", entityId: id, action: "delete", role: actorName, before });
-      } catch (e) {
-        console.warn("Failed to write audit event for other credit:", e);
-      }
+      // 9bu F-4: fail-closed audit — if the audit event cannot be written,
+      // the transaction rolls back and nothing is deleted.
+      await writeAuditEvent(tx, { entityName: "OtherCredit", entityId: id, action: "delete", role: actorName, before });
     });
     return { success: true };
   } catch (error) {

@@ -1,9 +1,11 @@
 export type FinancialEventType =
   | "SALE_CREATED"
+  | "SALE_VOIDED"
   | "DAY_BOOK_EXPENSE_CREATED"
   | "PARTY_COLLECTION_CREATED"
   | "PARTY_PAYMENT_CREATED"
   | "EXPENSE_CREATED"
+  | "EXPENSE_VOIDED"
   | "PARTY_COLLECTION_DELETED"
   | "PARTY_PAYMENT_DELETED";
 
@@ -68,12 +70,15 @@ export type PartyCollectionPayload = {
   bankPaid: number;
   gPayPaid: number;
   totalAmount: number;
+  advanceAmount?: number;
+  refundAmount?: number;
   remarks: string | null;
 };
 
 
 
 export type ExpensePayload = {
+  supersedesEventId?: string | null;
   expenseDate: string;
   expenseType: string;
   amount: number;
@@ -103,5 +108,7 @@ export type FinancialEventInput = {
   entityType: FinancialEventEntityType;
   entityId: string;
   schemaVersion?: number;
+  actorUserId?: string | null;
+  actorName?: string | null;
   payload: FinancialEventPayload;
 };

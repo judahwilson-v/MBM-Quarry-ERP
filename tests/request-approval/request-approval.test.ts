@@ -598,27 +598,32 @@ describe("FULL60 edit/delete capture and bypass closure", () => {
     expect(await prisma.changeRequest.count({ where: { entityId: sid } })).toBe(0); // nothing filed
   });
 
-  it("approving delete or an unsupported-field edit is refused truthfully: PENDING kept, zero writes", async () => {
-    // FULL73: supported monetary fields (qty/rate/discount/gst) now APPLY;
-    // see sale-edit-apply.test.ts. Delete requests and fields outside the
-    // supported set remain truthfully refused.
+  it("approving an unsupported-field edit is refused truthfully; approving delete applies as VOID per R5-03 3c", async () => {
+    // Supported monetary fields (qty/rate/discount/gst) and DELETE (marked VOID per R5-03 3c)
+    // apply atomically; fields outside the supported set remain truthfully refused.
     const { requestSaleFieldEdit, requestSaleDelete } = await import("@/app/actions/change-requests");
     const sid = await makeSale("gated apply");
     const editReq = await requestSaleFieldEdit({ saleId: sid, changes: { partyName: `Other-${RUN}` }, reason: "r", idempotencyKey: key() }, workerToken);
-    const delReq = await requestSaleDelete({ saleId: sid, reason: "r", idempotencyKey: key() }, workerToken);
+    const delReq = await requestSaleDelete({ saleId: sid, reason: "duplicate entry", idempotencyKey: key() }, workerToken);
     expect(editReq.success && delReq.success).toBe(true);
     if (!editReq.success || !delReq.success) return;
-    for (const reqId of [editReq.request.id, delReq.request.id]) {
-      const auditsBefore = await prisma.auditLog.count();
-      const decided = await decideChangeRequest(reqId, { approve: true, note: "go" }, principalToken);
-      expect(decided.success).toBe(false);
-      if (!decided.success) expect(decided.message).toMatch(/gated policy work|not implemented|not supported yet/i);
-      const req = await prisma.changeRequest.findUnique({ where: { id: reqId } });
-      expect(req?.status).toBe("PENDING");
-      expect(await prisma.auditLog.count()).toBe(auditsBefore); // nothing applied, nothing audited
-    }
+
+    const auditsBeforeUnsupported = await prisma.auditLog.count();
+    const unsupportedDecided = await decideChangeRequest(editReq.request.id, { approve: true, note: "go" }, principalToken);
+    expect(unsupportedDecided.success).toBe(false);
+    if (!unsupportedDecided.success) expect(unsupportedDecided.message).toMatch(/not supported yet/i);
+    expect((await prisma.changeRequest.findUnique({ where: { id: editReq.request.id } }))?.status).toBe("PENDING");
+    expect(await prisma.auditLog.count()).toBe(auditsBeforeUnsupported);
+
+    // Approved DELETE marks sale VOID (R5-03 3c) without physical deletion
+    const voidDecided = await decideChangeRequest(delReq.request.id, { approve: true, note: "void confirmed" }, principalToken);
+    expect(voidDecided.success).toBe(true);
     const sale = await prisma.outgoingSale.findUnique({ where: { id: sid } });
-    expect(Number(sale?.qty)).toBe(10); // untouched
+    expect(sale).toBeTruthy();
+    expect(sale?.voidedAt).not.toBeNull();
+    expect(sale?.voidReason).toBe("duplicate entry");
+    expect(sale?.voidChangeRequestId).toBe(delReq.request.id);
+    expect(await prisma.ledgerEntry.count({ where: { entityId: sid } })).toBe(0);
   });
 
   it("reject and cancel work for the new operations", async () => {
@@ -825,22 +830,29 @@ describe("FULL73 approved monetary sale-edit apply", () => {
     expect(JSON.stringify(audit)).toContain("weighed less than booked");
   });
 
-  it("a correction below what the customer already paid is refused truthfully; nothing changes", async () => {
-    const sid = await newSale("2", 500, "paid in full");
-    const filed = await requestSaleFieldEdit({ saleId: sid, changes: { qty: 5 }, reason: "weighed less", idempotencyKey: key() }, workerToken);
-    expect(filed.success).toBe(true);
-    if (!filed.success) return;
-    const decided = await decideChangeRequest(filed.request.id, { approve: true }, principalToken);
-    expect(decided.success).toBe(false);
-    if (!decided.success) expect(decided.message).toMatch(/Payment cannot exceed final amount/i);
-    const req = await prisma.changeRequest.findUnique({ where: { id: filed.request.id } });
-    expect(req?.status).toBe("PENDING"); // cancelable, re-fileable
-    const sale = await prisma.outgoingSale.findUnique({ where: { id: sid } });
-    expect({ qty: sale?.qty, final: sale?.finalAmount }).toEqual({ qty: 10, final: 500 });
-    expect(await prisma.financialEvent.count({ where: { entityId: sid } })).toBe(1);
-    const entries = await prisma.ledgerEntry.findMany({ where: { entityId: sid } });
-    expect(entries.length).toBe(1);
-    expect(entries[0].totalAmount).toBe(500);
+  it("a correction below what the customer already paid records explicit customer advance or refund per R5-03 3b", async () => {
+    const sidAdv = await newSale("2", 500, "paid in full");
+    const reqAdv = await requestSaleFieldEdit({ saleId: sidAdv, changes: { qty: 5 }, reason: "weighed less", idempotencyKey: key() }, workerToken);
+    expect(reqAdv.success).toBe(true);
+    if (!reqAdv.success) return;
+    const decAdv = await decideChangeRequest(reqAdv.request.id, { approve: true, refundMode: "ADVANCE" }, principalToken);
+    expect(decAdv.success).toBe(true);
+    const saleAdv = await prisma.outgoingSale.findUnique({ where: { id: sidAdv } });
+    expect({ qty: saleAdv?.qty, final: saleAdv?.finalAmount, paidTotal: saleAdv?.paidTotal }).toEqual({ qty: 5, final: 250, paidTotal: 250 });
+    const partyAdv = await prisma.party.findFirst({ where: { partyName: `P72-${RUN}` } });
+    const advCollection = await prisma.partyCollection.findFirst({ where: { partyId: partyAdv!.id } });
+    expect(advCollection?.advanceAmount).toBe(250);
+
+    const sidRef = await newSale("2r", 500, "paid in full refund");
+    const reqRef = await requestSaleFieldEdit({ saleId: sidRef, changes: { qty: 5 }, reason: "weighed less refund", idempotencyKey: key() }, workerToken);
+    expect(reqRef.success).toBe(true);
+    if (!reqRef.success) return;
+    const decRef = await decideChangeRequest(reqRef.request.id, { approve: true, refundMode: "REFUND" }, principalToken);
+    expect(decRef.success).toBe(true);
+    const saleRef = await prisma.outgoingSale.findUnique({ where: { id: sidRef } });
+    expect({ qty: saleRef?.qty, final: saleRef?.finalAmount, paidTotal: saleRef?.paidTotal }).toEqual({ qty: 5, final: 250, paidTotal: 250 });
+    const partyRef = await prisma.party.findFirst({ where: { partyName: `P72r-${RUN}` } });
+    expect(await prisma.partyCollection.count({ where: { partyId: partyRef!.id } })).toBe(0);
   });
 
   it("later collections survive a correction: party ledger shows corrected debt minus the collection", async () => {
@@ -918,27 +930,26 @@ describe("FULL73 approved monetary sale-edit apply", () => {
     expect(entries[0].financialEventId).toBe(events[1].eventId);
   });
 
-  it("a correction that would create customer credit (later collections exceed the corrected debt) is refused truthfully", async () => {
+  it("a correction where later collections exceed corrected debt converts the excess into explicit customer advance per R5-02 / R5-03 3b", async () => {
     const sid = await newSale("6", 0, "credit sale"); // 500 on credit
     const party = await prisma.party.findFirst({ where: { partyName: `P76-${RUN}` } });
     await prisma.partyCollection.create({
       data: { partyId: party!.id, partyName: `P76-${RUN}`, collectionDate: new Date(2026, 0, 8), totalAmount: 300, cashPaid: 300, bankPaid: 0, gPayPaid: 0, sourceEventId: `coll6-${RUN}` },
     });
     const { recalculatePartyLedger } = await import("@/lib/domain/ledger/party-ledger-service");
+    const { getPartySummary } = await import("@/lib/domain/ledger/party-summary");
     await recalculatePartyLedger(prisma as any, party!.id); // mirrors the real collection path
     const filed = await requestSaleFieldEdit({ saleId: sid, changes: { qty: 4 }, reason: "weighed much less", idempotencyKey: key() }, workerToken);
     expect(filed.success).toBe(true);
     if (!filed.success) return;
-    const decided = await decideChangeRequest(filed.request.id, { approve: true }, principalToken);
-    expect(decided.success).toBe(false);
-    if (!decided.success) expect(decided.message).toMatch(/paid more than they owe|customer credit/i);
-    // Nothing changed: record, request, events, projection, party balance.
+    const decided = await decideChangeRequest(filed.request.id, { approve: true, refundMode: "ADVANCE" }, principalToken);
+    expect(decided.success).toBe(true);
     const sale = await prisma.outgoingSale.findUnique({ where: { id: sid } });
-    expect({ qty: sale?.qty, final: sale?.finalAmount }).toEqual({ qty: 10, final: 500 });
-    expect((await prisma.changeRequest.findUnique({ where: { id: filed.request.id } }))?.status).toBe("PENDING");
-    expect(await prisma.financialEvent.count({ where: { entityId: sid } })).toBe(1);
+    expect({ qty: sale?.qty, final: sale?.finalAmount }).toEqual({ qty: 4, final: 200 });
     const rows = await prisma.partyLedger.findMany({ where: { partyId: party!.id }, orderBy: { date: "asc" } });
-    expect(rows.at(-1)?.balance).toBe(200); // 500 debt - 300 real collection, unchanged
+    expect(rows.some((r) => r.type === "CUSTOMER_ADVANCE")).toBe(true);
+    const summary = (await getPartySummary(prisma as any)).find((s) => s.partyName === `P76-${RUN}`);
+    expect(summary).toMatchObject({ totalCredit: 200, collected: 300, outstanding: 0, customerAdvance: 100 });
   });
 
   it("a correction that only reduces a pre-existing customer-credit balance is NOT blocked", async () => {

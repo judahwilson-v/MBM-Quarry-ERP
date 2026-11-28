@@ -10,6 +10,8 @@ const arity: Record<string,number> = {
   savePartyCollection:2, savePartyPayment:2, deletePartyCollection:3,
   deletePartyPayment:3, saveOtherCredit:2, deleteOtherCredit:3,
   updateGlobalSettings:3,
+  saveDayBookOpeningBalances:2, saveEmployeeLedgerEntry:2,
+  createWeighbridgeTicket:2, completeWeighbridgeTicket:3,
 };
 function walk(dir:string):string[] {
   return readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(path.join(dir,e.name)):e.name.endsWith('.tsx')?[path.join(dir,e.name)]:[]);

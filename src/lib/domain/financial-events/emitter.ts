@@ -10,9 +10,14 @@ export async function emitFinancialEvent(tx: Prisma.TransactionClient, input: Fi
   // Project Ledger instantly
   const ledgerEntry = await projectLedgerFromFinancialEvent(tx, event);
   
-  // Recalculate daybook if ledger entry created and has valid date
-  if (ledgerEntry && ledgerEntry.entryDate) {
-    const dayBook = await getOrCreateDayBook(tx, ledgerEntry.entryDate.toISOString());
+  // Recalculate daybook if ledger entry created or if a Sale void event supersedes one
+  const entryDate =
+    ledgerEntry?.entryDate ??
+    (event.eventType === "SALE_VOIDED" && (event.payload as any)?.saleDate
+      ? new Date(String((event.payload as any).saleDate))
+      : null);
+  if (entryDate && !Number.isNaN(entryDate.getTime())) {
+    const dayBook = await getOrCreateDayBook(tx, entryDate.toISOString());
     await recalculateDayBook(tx, dayBook);
   }
   

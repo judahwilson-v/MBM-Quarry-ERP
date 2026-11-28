@@ -16,7 +16,11 @@ it('manual expense retains assigned Nov9 business date/type and same identity on
  const listed=(await listExpenses())[0];expect(listed.businessDateLabel).toBe('2026-11-09');
  const before=await state.db.dayBookExpenseEntry.findFirst();const event=await state.db.financialEvent.findFirst();
  expect((await saveExpense({...listed,expenseDate:listed.businessDateLabel,amount:210},'test-edit-pin')).success).toBe(true);
- const after=await state.db.dayBookExpenseEntry.findFirst();expect(after.id).toBe(before.id);expect(after.dayBookId).toBe(before.dayBookId);expect(after.sourceEventId).toBe(before.sourceEventId);expect((await state.db.financialEvent.findFirst()).eventId).toBe(event.eventId);
+ // F04: edits append a superseding immutable EXPENSE_CREATED event linking
+ // supersedesEventId -> original eventId while preserving projection row identity.
+ const events=await state.db.financialEvent.findMany({where:{entityId:listed.id},orderBy:{createdAt:'asc'}});
+ expect(events).toHaveLength(2);expect(events[0].eventId).toBe(event.eventId);expect((events[1].payload as any).supersedesEventId).toBe(event.eventId);
+ const after=await state.db.dayBookExpenseEntry.findFirst();expect(after.id).toBe(before.id);expect(after.dayBookId).toBe(before.dayBookId);expect(after.sourceEventId).toBe(events[1].eventId);
  const saved=(await listExpenses())[0];expect(saved.businessDateLabel).toBe('2026-11-09');expect(saved.expenseType).toBe(listed.expenseType);expect(saved.id).toBe(listed.id);
  expect((await fetchDayBookData('2026-11-09')).cashExp).toBe(210);expect((await fetchDayBookData('2026-11-08')).cashExp).toBe(0);expect(await state.db.dayBook.count()).toBe(1);
 });
@@ -44,7 +48,11 @@ it('fuel purchase refuses mirrored expense edit/delete and keeps the canonical f
  expect((await state.db.expense.findFirst()).amount).toBe(200);expect((await fetchDayBookData('2026-11-09')).cashExp).toBe(200);
  const fuel=await state.db.fuelPurchase.findFirst();
  await saveFuelPurchase({id:fuel.id,date:'2026-11-09',fuelType:'DIESEL',amount:210,paidAmount:210,isCan:true},'test-edit-pin');
- const after=await state.db.dayBookExpenseEntry.findFirst();expect(after.id).toBe(before.id);expect(after.dayBookId).toBe(before.dayBookId);expect(after.sourceEventId).toBe(before.sourceEventId);expect((await state.db.financialEvent.findFirst()).eventId).toBe(event.eventId);
+ // F04: edits append a superseding immutable EXPENSE_CREATED event linking
+ // supersedesEventId -> original eventId while preserving projection row identity.
+ const events=await state.db.financialEvent.findMany({where:{entityId:listed.id},orderBy:{createdAt:'asc'}});
+ expect(events).toHaveLength(2);expect(events[0].eventId).toBe(event.eventId);expect((events[1].payload as any).supersedesEventId).toBe(event.eventId);
+ const after=await state.db.dayBookExpenseEntry.findFirst();expect(after.id).toBe(before.id);expect(after.dayBookId).toBe(before.dayBookId);expect(after.sourceEventId).toBe(events[1].eventId);
  const saved=(await listExpenses())[0];expect(saved.businessDateLabel).toBe('2026-11-09');expect(saved.expenseType).toBe(listed.expenseType);expect(saved.id).toBe(listed.id);expect(saved.amount).toBe(210);
  expect((await fetchDayBookData('2026-11-09')).cashExp).toBe(210);expect((await fetchDayBookData('2026-11-08')).cashExp).toBe(0);expect(await state.db.dayBook.count()).toBe(1);
 });

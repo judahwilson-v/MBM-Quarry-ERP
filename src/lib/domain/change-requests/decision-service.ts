@@ -1,15 +1,14 @@
 // Server-internal decision core, NOT a Server Action. Callers must verify authority.
 // Shared by the existing local control gate and the mapped website inbox.
 import { getDb } from "@/lib/prisma";
-import { requireActor, isEnrollmentComplete, type Actor } from "@/app/actions/auth";
-import { requireControlActor } from "@/lib/identity/control";
+import { type Actor } from "@/app/actions/auth";
 import { writeAuditEvent, calculateRemainingCredit, decrementVehicleTrips, incrementVehicleTrips } from "@/lib/domain";
 import { recalculatePartyLedger } from "@/lib/domain/ledger/party-ledger-service";
 import { txAdjustInventoryStock } from "@/lib/domain/inventory/service";
 import { deriveSalesEngine, type SalesDraft } from "@/lib/sales-engine";
 import { emitFinancialEvent } from "@/lib/domain/financial-events";
-import { isIdentitySetupCompatibilityMode } from "@/lib/identity/service";
-import { fingerprintOutgoingSale, normalizeRemarks, OUTGOING_SALE_BUSINESS_FIELDS, OUTGOING_SALE_EDITABLE_FIELDS, snapshotSaleFields } from "@/lib/domain/change-requests/fingerprint";
+import { toPaise, fromPaise } from "@/lib/domain/money";
+import { fingerprintOutgoingSale, normalizeRemarks, OUTGOING_SALE_BUSINESS_FIELDS, snapshotSaleFields } from "@/lib/domain/change-requests/fingerprint";
 import { sanitizeError } from "@/lib/utils/sanitize-error";
 
 export type ChangeRequestView = {
@@ -68,6 +67,85 @@ function toView(row: any, viewerId?: string | null, setupMode?: boolean): Change
 // cannot show customer credit owed back yet (T06, owner decision pending) -
 // refusing hides nothing and fabricates nothing.
 const APPLY_SUPPORTED_FIELDS = ["qty", "ratePerCft", "discountType", "discountValue", "gstEnabled"] as const;
+export type SaleCorrectionRefundMode = "ADVANCE" | "REFUND";
+
+async function resolveHeadSaleEventId(tx: any, saleId: string): Promise<string | null> {
+  const chainEvents: Array<{ eventId: string; eventType: string; payload: unknown }> = await tx.financialEvent.findMany({
+    where: { entityId: saleId, entityType: "Sale" },
+    select: { eventId: true, eventType: true, payload: true },
+  });
+  if (chainEvents.length === 0) return null;
+
+  const supersededIds = new Set<string>(
+    chainEvents
+      .map((e) => (e.payload as Record<string, unknown> | null)?.supersedesEventId)
+      .filter((x): x is string => typeof x === "string"),
+  );
+  const heads = chainEvents.filter((e) => !supersededIds.has(e.eventId));
+  if (heads.length !== 1) {
+    throw new Error(`This sale's correction history is ambiguous (${heads.length} unsuperseded versions found, exactly one expected). The request stays pending and the record is unchanged.`);
+  }
+  if (heads[0].eventType === "SALE_VOIDED") {
+    throw new Error("This sale has already been voided and cannot be modified.");
+  }
+  return heads[0].eventId;
+}
+
+function computeRetainedPaidSplits(
+  cashPaid: number,
+  bankPaid: number,
+  gPayPaid: number,
+  newFinalAmount: number,
+) {
+  const cashP = toPaise(cashPaid);
+  const bankP = toPaise(bankPaid);
+  const gPayP = toPaise(gPayPaid);
+  const paidTotalP = cashP + bankP + gPayP;
+  const finalP = toPaise(newFinalAmount);
+
+  if (paidTotalP <= finalP) {
+    return {
+      excessPaise: 0,
+      retainedCash: fromPaise(cashP),
+      retainedBank: fromPaise(bankP),
+      retainedGPay: fromPaise(gPayP),
+      retainedTotal: fromPaise(paidTotalP),
+      excessCash: 0,
+      excessBank: 0,
+      excessGPay: 0,
+    };
+  }
+
+  const excessP = paidTotalP - finalP;
+  const exCash = Math.min(cashP, excessP);
+  let rem = excessP - exCash;
+  const exBank = Math.min(bankP, rem);
+  rem -= exBank;
+  const exGPay = Math.min(gPayP, rem);
+
+  return {
+    excessPaise: excessP,
+    retainedCash: fromPaise(cashP - exCash),
+    retainedBank: fromPaise(bankP - exBank),
+    retainedGPay: fromPaise(gPayP - exGPay),
+    retainedTotal: fromPaise(finalP),
+    excessCash: fromPaise(exCash),
+    excessBank: fromPaise(exBank),
+    excessGPay: fromPaise(exGPay),
+  };
+}
+
+async function ensurePartyIdForSale(tx: any, sale: any): Promise<{ partyId: string; partyName: string }> {
+  if (sale.partyId) {
+    return { partyId: sale.partyId, partyName: sale.partyName || "Cash Customer" };
+  }
+  const cleanName = String(sale.partyName ?? "").trim() || "Cash Customer";
+  let party = await tx.party.findFirst({ where: { partyName: cleanName } });
+  if (!party) {
+    party = await tx.party.create({ data: { partyName: cleanName } });
+  }
+  return { partyId: party.id, partyName: party.partyName };
+}
 
 async function applySaleFieldEdit(
   tx: any,
@@ -75,12 +153,13 @@ async function applySaleFieldEdit(
   decidedById: string | null,
   decidedByName: string,
   note: string | null,
+  refundMode: SaleCorrectionRefundMode = "ADVANCE",
 ) {
   const sale = await tx.outgoingSale.findUnique({ where: { id: req.entityId } });
   if (sale && req.recordFingerprint == null) {
     throw new Error("This request predates record-context tracking and cannot be approved. Cancel it and file a new request.");
   }
-  const fingerprintMatches = !!sale && fingerprintOutgoingSale(sale as unknown as Record<string, unknown>) === req.recordFingerprint;
+  const fingerprintMatches = !!sale && !sale.voidedAt && fingerprintOutgoingSale(sale as unknown as Record<string, unknown>) === req.recordFingerprint;
   if (!sale || !fingerprintMatches) {
     const conflict = await tx.changeRequest.update({
       where: { id: req.id },
@@ -97,8 +176,10 @@ async function applySaleFieldEdit(
       entityId: req.id,
       action: "update",
       role: decidedByName,
+      actorUserId: decidedById,
+      actorName: decidedByName,
       before: { status: "PENDING" },
-      after: { status: "CONFLICT", recordMissing: !sale, recordDrifted: !!sale && !fingerprintMatches },
+      after: { status: "CONFLICT", recordMissing: !sale, recordVoided: !!sale?.voidedAt, recordDrifted: !!sale && !fingerprintMatches },
       reason: "Stale record at approval time; no change applied.",
     });
     return { success: false as const, conflict: true as const, message: "The record changed after this request was filed. Nothing was applied.", request: toView(conflict) };
@@ -115,7 +196,7 @@ async function applySaleFieldEdit(
   const vehicle = sale.vehicleId ? await tx.vehicle.findUnique({ where: { id: sale.vehicleId } }) : null;
 
   const pick = (field: string, current: unknown) => (field in proposedMap ? proposedMap[field] : current);
-  const draft: SalesDraft = {
+  const draft: SalesDraft & { allowCorrectionOverpayment?: boolean } = {
     saleDate: sale.saleDate.toISOString().slice(0, 10),
     vehicleNumber: sale.vehicleNumber,
     partyName: sale.partyName,
@@ -129,44 +210,150 @@ async function applySaleFieldEdit(
     cashPaid: sale.cashPaid,
     bankPaid: sale.bankPaid,
     gPayPaid: sale.gPayPaid,
-    // Validation-only documentation: the engine requires remarks when the
-    // rate or discount departs from defaults and a reason when the quantity
-    // departs from vehicle defaults. The correction reason documents both;
-    // the sale's own remarks field is NOT overwritten.
+    allowCorrectionOverpayment: true,
     remarks: sale.remarks ?? req.reason,
     quantityReason: "qty" in proposedMap ? req.reason : sale.quantityReason,
   };
   const engine = deriveSalesEngine(draft, { vehicle, material });
 
-  // A correction below what the customer already paid is refused by the
-  // engine itself ("Payment cannot exceed final amount." - sales-engine.ts).
-  // The request stays PENDING and the record is unchanged; showing money owed
-  // back to a customer is not supported yet.
-  //
-  // FULL73R: collections are party-level REAL money the customer handed over.
-  // A correction that would push the party's net balance below zero leaves
-  // them having paid more than they owe - customer credit, which the books
-  // cannot record yet (T06 owner decision, open). Refuse ONLY when this
-  // correction creates or increases a negative balance (projected < 0 and
-  // worse than now); a pre-existing negative balance that the correction
-  // improves is not blocked, unrelated party credit is untouched, and no
-  // refund or cash movement is invented. Conservative boundary, not a final
-  // refund policy. Nothing is written on refusal: the request stays PENDING.
-  const newCredit = engine.finalAmount - sale.paidTotal;
-  if (sale.partyId) {
+  // R5-03 3b & R5-02: if the corrected finalAmount drops below already-collected
+  // invoice payments or pushes party credit negative, distinguish explicit customer
+  // advance (ADVANCE: retained in cashbox and credited to PartyCollection/advanceAmount)
+  // vs actual money refunded to customer (REFUND: lowers cash/bank retention).
+  const split = computeRetainedPaidSplits(
+    sale.cashPaid,
+    sale.bankPaid,
+    sale.gPayPaid,
+    engine.finalAmount,
+  );
+  const newRemainingCredit = calculateRemainingCredit(engine.finalAmount, split.retainedTotal);
+
+  let resolvedPartyId = sale.partyId ?? null;
+  if (split.excessPaise > 0 && refundMode === "ADVANCE") {
+    const resolved = await ensurePartyIdForSale(tx, sale);
+    resolvedPartyId = resolved.partyId;
+  }
+
+  let extraCollectionAdvanceAmount = 0;
+  let extraPartyRefundAmount = 0;
+
+  if (split.excessPaise > 0) {
+    if (refundMode === "ADVANCE" && resolvedPartyId) {
+      extraCollectionAdvanceAmount = fromPaise(split.excessPaise);
+      const advCollection = await tx.partyCollection.create({
+        data: {
+          partyId: resolvedPartyId,
+          partyName: sale.partyName || "Cash Customer",
+          collectionDate: sale.saleDate,
+          cashPaid: split.excessCash,
+          bankPaid: split.excessBank,
+          gPayPaid: split.excessGPay,
+          totalAmount: extraCollectionAdvanceAmount,
+          advanceAmount: extraCollectionAdvanceAmount,
+          refundAmount: 0,
+          remarks: `Customer advance from sale edit (${req.id})`,
+          sourceEventId: `adv-${req.id}-${Date.now()}`,
+        },
+      });
+      const collEvent = await emitFinancialEvent(tx, {
+        correlationId: advCollection.id,
+        eventType: "PARTY_COLLECTION_CREATED",
+        entityType: "PartyCollection",
+        entityId: advCollection.id,
+        actorUserId: decidedById,
+        actorName: decidedByName,
+        payload: {
+          partyId: resolvedPartyId,
+          partyName: advCollection.partyName,
+          collectionDate: advCollection.collectionDate.toISOString(),
+          cashPaid: advCollection.cashPaid,
+          bankPaid: advCollection.bankPaid,
+          gPayPaid: advCollection.gPayPaid,
+          totalAmount: advCollection.totalAmount,
+          advanceAmount: extraCollectionAdvanceAmount,
+          remarks: advCollection.remarks ?? null,
+        },
+      });
+      await tx.partyCollection.update({
+        where: { id: advCollection.id },
+        data: { sourceEventId: collEvent.eventId },
+      });
+      await writeAuditEvent(tx, {
+        entityName: "PartyCollection",
+        entityId: advCollection.id,
+        action: "create",
+        role: decidedByName,
+        actorUserId: decidedById,
+        actorName: decidedByName,
+        after: advCollection,
+        reason: `R5-03 3b retained customer advance from sale correction ${req.id}`,
+      });
+    } else if (refundMode === "REFUND") {
+      extraPartyRefundAmount = fromPaise(split.excessPaise);
+    }
+  } else if (resolvedPartyId && refundMode === "REFUND") {
+    // Check if earlier post-sale PartyCollections exceed corrected debt
     const lastLedger = await tx.partyLedger.findFirst({
-      where: { partyId: sale.partyId },
+      where: { partyId: resolvedPartyId },
       orderBy: [{ date: "desc" }, { createdAt: "desc" }],
     });
-    const currentBalance = lastLedger?.balance ?? 0;
-    const projected = currentBalance - Math.max(0, sale.remainingCredit) + Math.max(0, newCredit);
-    if (projected < 0 && projected < currentBalance) {
-      throw new Error(`This correction would leave ${sale.partyName} having paid more than they owe (customer credit of ${-projected}). The books cannot record money owed back to a customer yet, so the request stays pending and the record is unchanged.`);
+    const currentBalanceP = toPaise(lastLedger?.balance ?? 0);
+    const projectedP = currentBalanceP - toPaise(sale.remainingCredit) + toPaise(newRemainingCredit);
+    if (projectedP < 0 && projectedP < currentBalanceP) {
+      const overpaidIncreaseP = currentBalanceP >= 0 ? -projectedP : currentBalanceP - projectedP;
+      extraPartyRefundAmount = fromPaise(overpaidIncreaseP);
+      const refundPayment = await tx.partyPayment.create({
+        data: {
+          partyId: resolvedPartyId,
+          partyName: sale.partyName,
+          paymentDate: new Date(),
+          cashPaid: extraPartyRefundAmount,
+          bankPaid: 0,
+          gPayPaid: 0,
+          totalAmount: extraPartyRefundAmount,
+          remarks: `Customer refund from sale edit (${req.id})`,
+          sourceEventId: `ref-${req.id}-${Date.now()}`,
+        },
+      });
+      const payEvent = await emitFinancialEvent(tx, {
+        correlationId: refundPayment.id,
+        eventType: "PARTY_PAYMENT_CREATED",
+        entityType: "PartyPayment",
+        entityId: refundPayment.id,
+        actorUserId: decidedById,
+        actorName: decidedByName,
+        payload: {
+          partyId: resolvedPartyId,
+          partyName: refundPayment.partyName,
+          paymentDate: refundPayment.paymentDate.toISOString(),
+          cashPaid: refundPayment.cashPaid,
+          bankPaid: refundPayment.bankPaid,
+          gPayPaid: refundPayment.gPayPaid,
+          totalAmount: refundPayment.totalAmount,
+          remarks: refundPayment.remarks ?? null,
+        },
+      });
+      await tx.partyPayment.update({
+        where: { id: refundPayment.id },
+        data: { sourceEventId: payEvent.eventId },
+      });
+      await writeAuditEvent(tx, {
+        entityName: "PartyPayment",
+        entityId: refundPayment.id,
+        action: "create",
+        role: decidedByName,
+        actorUserId: decidedById,
+        actorName: decidedByName,
+        after: refundPayment,
+        reason: `R5-03 3b customer refund from sale correction ${req.id}`,
+      });
     }
   }
+
   const updated = await tx.outgoingSale.update({
     where: { id: sale.id },
     data: {
+      partyId: resolvedPartyId,
       ratePerCft: engine.ratePerCft,
       qty: engine.qty,
       originalQty: engine.originalQty,
@@ -181,8 +368,16 @@ async function applySaleFieldEdit(
       cgst: engine.cgst,
       gstAmount: engine.gstAmount,
       finalAmount: engine.finalAmount,
-      remainingCredit: calculateRemainingCredit(engine.finalAmount, sale.paidTotal),
+      cashPaid: split.retainedCash,
+      bankPaid: split.retainedBank,
+      gPayPaid: split.retainedGPay,
+      paidTotal: split.retainedTotal,
+      remainingCredit: newRemainingCredit,
     },
+  });
+  await tx.partyCredit.updateMany({
+    where: { saleId: sale.id, status: { not: "voided" } },
+    data: { amount: newRemainingCredit },
   });
   if (sale.vehicleId && (sale.tripDelta ?? 1) !== engine.tripDelta) {
     await decrementVehicleTrips(tx, sale.vehicleId, sale.tripDelta ?? 1);
@@ -194,40 +389,14 @@ async function applySaleFieldEdit(
   }
   if (updated.partyId) await recalculatePartyLedger(tx, updated.partyId);
 
-  // Correction event: appended, never rewritten. The projection supersedes
-  // the original sale's projection; the Day Book for the ORIGINAL day
-  // recalculates. Paid splits are carried unchanged. FULL73R: the payload
-  // names the event it supersedes, so replay/rebuild/sync order can never
-  // resurrect the old revision (no clock or insertion-order assumption).
-  // FULL73R2: the revision this correction supersedes is the chain HEAD -
-  // the one stored event for this sale that no other event supersedes - never
-  // the clock-newest row. Clocks and UUIDs can lie (replay, sync, a wrong
-  // device clock); the supersession marker is the causal record. If the
-  // stored history is ambiguous (a fork: zero or more than one unsuperseded
-  // event), there is no honest current revision: refuse truthfully, the
-  // transaction rolls back, the request stays PENDING, nothing is written.
-  const chainEvents: Array<{ eventId: string; payload: unknown }> = await tx.financialEvent.findMany({
-    where: { entityId: sale.id, eventType: "SALE_CREATED" },
-    select: { eventId: true, payload: true },
-  });
-  let supersedesEventId: string | null = null;
-  if (chainEvents.length > 0) {
-    const supersededIds = new Set<string>(
-      chainEvents
-        .map((e: { eventId: string; payload: unknown }) => (e.payload as Record<string, unknown> | null)?.supersedesEventId)
-        .filter((x: unknown): x is string => typeof x === "string"),
-    );
-    const heads = chainEvents.filter((e: { eventId: string; payload: unknown }) => !supersededIds.has(e.eventId));
-    if (heads.length !== 1) {
-      throw new Error(`This sale's correction history is ambiguous (${heads.length} unsuperseded versions found, exactly one expected). The request stays pending and the record is unchanged.`);
-    }
-    supersedesEventId = heads[0].eventId;
-  }
+  const supersedesEventId = await resolveHeadSaleEventId(tx, sale.id);
   await emitFinancialEvent(tx, {
     correlationId: sale.id,
     eventType: "SALE_CREATED",
     entityType: "Sale",
     entityId: sale.id,
+    actorUserId: decidedById,
+    actorName: decidedByName,
     payload: {
       supersedesEventId,
       saleId: sale.id,
@@ -260,6 +429,13 @@ async function applySaleFieldEdit(
       remainingCredit: updated.remainingCredit,
       tripDelta: updated.tripDelta,
       remarks: updated.remarks,
+      ...(split.excessPaise > 0 || extraPartyRefundAmount > 0
+        ? {
+            refundMode,
+            refundAmount: extraPartyRefundAmount,
+            advanceAmount: extraCollectionAdvanceAmount,
+          }
+        : {}),
     },
   });
 
@@ -268,8 +444,15 @@ async function applySaleFieldEdit(
     entityId: sale.id,
     action: "update",
     role: decidedByName,
+    actorUserId: decidedById,
+    actorName: decidedByName,
     before: JSON.parse(req.originalValue ?? "{}"),
-    after: { proposed: proposedMap, derived: { amount: updated.amount, finalAmount: updated.finalAmount, remainingCredit: updated.remainingCredit } },
+    after: {
+      proposed: proposedMap,
+      derived: { amount: updated.amount, finalAmount: updated.finalAmount, remainingCredit: updated.remainingCredit },
+      ...(extraCollectionAdvanceAmount > 0 ? { customerAdvance: extraCollectionAdvanceAmount } : {}),
+      ...(extraPartyRefundAmount > 0 ? { refundAmount: extraPartyRefundAmount, refundMode } : {}),
+    },
     reason: `Approved change request ${req.id} filed by ${req.requestedByName}: ${req.reason}`,
   });
   const claimApplied = await tx.changeRequest.updateMany({
@@ -293,9 +476,160 @@ async function applySaleFieldEdit(
   return { success: true as const, alreadyDecided: false as const, request: toView(applied) };
 }
 
+async function applySaleDeleteVoid(
+  tx: any,
+  req: any,
+  decidedById: string | null,
+  decidedByName: string,
+  note: string | null,
+) {
+  const sale = await tx.outgoingSale.findUnique({ where: { id: req.entityId } });
+  if (sale && req.recordFingerprint == null) {
+    throw new Error("This request predates record-context tracking and cannot be approved. Cancel it and file a new request.");
+  }
+  const fingerprintMatches =
+    !!sale &&
+    !sale.voidedAt &&
+    fingerprintOutgoingSale(sale as unknown as Record<string, unknown>) === req.recordFingerprint;
+  if (!sale || !fingerprintMatches) {
+    const conflict = await tx.changeRequest.update({
+      where: { id: req.id },
+      data: {
+        status: "CONFLICT",
+        decidedById,
+        decidedByName,
+        decisionNote: note ?? "The record changed or was already voided after this request was filed; nothing was applied.",
+        decidedAt: new Date(),
+      },
+    });
+    await writeAuditEvent(tx, {
+      entityName: "ChangeRequest",
+      entityId: req.id,
+      action: "update",
+      role: decidedByName,
+      actorUserId: decidedById,
+      actorName: decidedByName,
+      before: { status: "PENDING" },
+      after: { status: "CONFLICT", recordMissing: !sale, recordVoided: !!sale?.voidedAt, recordDrifted: !!sale && !fingerprintMatches },
+      reason: "Stale record at approval time; no void applied.",
+    });
+    return {
+      success: false as const,
+      conflict: true as const,
+      message: "The record changed after this request was filed. Nothing was applied.",
+      request: toView(conflict),
+    };
+  }
+
+  const voidedAt = new Date();
+  const voidedSale = await tx.outgoingSale.update({
+    where: { id: sale.id },
+    data: {
+      voidedAt,
+      voidReason: req.reason,
+      voidChangeRequestId: req.id,
+    },
+  });
+
+  await tx.partyCredit.updateMany({
+    where: { saleId: sale.id },
+    data: { status: "voided" },
+  });
+
+  if (sale.vehicleId) {
+    await decrementVehicleTrips(tx, sale.vehicleId, sale.tripDelta ?? 1);
+  }
+
+  await txAdjustInventoryStock(
+    tx,
+    sale.materialName,
+    sale.qty,
+    "SALE_OUT",
+    sale.id,
+    `Sale voided (approved change request ${req.id})`,
+    "CFT",
+  );
+
+  const supersedesEventId = await resolveHeadSaleEventId(tx, sale.id);
+  await emitFinancialEvent(tx, {
+    correlationId: sale.id,
+    eventType: "SALE_VOIDED",
+    entityType: "Sale",
+    entityId: sale.id,
+    actorUserId: decidedById,
+    actorName: decidedByName,
+    payload: {
+      supersedesEventId,
+      saleId: sale.id,
+      bookNumber: sale.bookNumber,
+      pageNumber: sale.pageNumber,
+      saleDate: sale.saleDate.toISOString(),
+      vehicleId: sale.vehicleId,
+      partyId: sale.partyId,
+      materialId: sale.materialId,
+      vehicleNumber: sale.vehicleNumber,
+      partyName: sale.partyName,
+      materialName: sale.materialName,
+      qty: 0,
+      originalQty: sale.qty,
+      quantityReason: req.reason,
+      ratePerCft: sale.ratePerCft,
+      amount: 0,
+      discountType: sale.discountType as "percentage" | "fixed",
+      discountValue: 0,
+      finalAmount: 0,
+      cashPaid: 0,
+      bankPaid: 0,
+      gPayPaid: 0,
+      paidTotal: 0,
+      remainingCredit: 0,
+      tripDelta: 0,
+      remarks: sale.remarks,
+    },
+  });
+
+  if (sale.partyId) {
+    await recalculatePartyLedger(tx, sale.partyId);
+  }
+
+  // IMPORTANT: use action="update" (never "delete") so sync-service.ts upserts the VOID marker
+  // remotely instead of issuing a destructive Supabase DELETE (R5-03 3c).
+  const audit = await writeAuditEvent(tx, {
+    entityName: "Sale",
+    entityId: sale.id,
+    action: "update",
+    role: decidedByName,
+    actorUserId: decidedById,
+    actorName: decidedByName,
+    before: snapshotSaleFields(sale as unknown as Record<string, unknown>, OUTGOING_SALE_BUSINESS_FIELDS),
+    after: { ...voidedSale, status: "VOID" },
+    reason: `VOID approved change request ${req.id} filed by ${req.requestedByName}: ${req.reason}`,
+  });
+
+  const claimApplied = await tx.changeRequest.updateMany({
+    where: { id: req.id, status: "PENDING" },
+    data: {
+      status: "APPLIED",
+      decidedById,
+      decidedByName,
+      decisionNote: note,
+      decidedAt: new Date(),
+      appliedAt: new Date(),
+      appliedAuditId: (audit as any)?.id ?? null,
+    },
+  });
+  if (claimApplied.count !== 1) {
+    const race = new Error("Concurrent decision detected.");
+    (race as any).code = "MBM_DECISION_RACE";
+    throw race;
+  }
+  const applied = (await tx.changeRequest.findUnique({ where: { id: req.id } }))!;
+  return { success: true as const, alreadyDecided: false as const, request: toView(applied) };
+}
+
 export async function decideChangeRequestAsVerifiedActor(
   id: string,
-  decision: { approve: boolean; note?: string },
+  decision: { approve: boolean; note?: string; refundMode?: SaleCorrectionRefundMode },
   actor: Actor | null,
 ) {
   try {
@@ -353,11 +687,14 @@ export async function decideChangeRequestAsVerifiedActor(
 
       // Approval: atomically compare the authoritative current record, apply,
       // audit (fail-closed), and transition the request - all or nothing.
-      if (req.entityName !== "OutgoingSale" || (req.operation !== "edit_remarks" && req.operation !== "edit_fields")) {
-        throw new Error("This operation is not implemented. Sale deletes remain gated policy work.");
+      if (req.entityName !== "OutgoingSale" || (req.operation !== "edit_remarks" && req.operation !== "edit_fields" && req.operation !== "delete")) {
+        throw new Error("This operation is not implemented.");
+      }
+      if (req.operation === "delete") {
+        return applySaleDeleteVoid(tx, req, decidedById, decidedByName, note);
       }
       if (req.operation === "edit_fields") {
-        return applySaleFieldEdit(tx, req, decidedById, decidedByName, note);
+        return applySaleFieldEdit(tx, req, decidedById, decidedByName, note, decision?.refundMode ?? "ADVANCE");
       }
       const sale = await tx.outgoingSale.findUnique({ where: { id: req.entityId } });
       // Requests filed before record-context tracking (NULL fingerprint) fail

@@ -20,13 +20,9 @@
 import { decideChangeRequestAsVerifiedActor } from "@/lib/domain/change-requests/decision-service";
 import { getDb } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
-import { requireActor, isEnrollmentComplete, type Actor } from "@/app/actions/auth";
+import { requireActor, isEnrollmentComplete } from "@/app/actions/auth";
 import { requireControlActor } from "@/lib/identity/control";
-import { writeAuditEvent, calculateRemainingCredit, decrementVehicleTrips, incrementVehicleTrips } from "@/lib/domain";
-import { recalculatePartyLedger } from "@/lib/domain/ledger/party-ledger-service";
-import { txAdjustInventoryStock } from "@/lib/domain/inventory/service";
-import { deriveSalesEngine, type SalesDraft } from "@/lib/sales-engine";
-import { emitFinancialEvent } from "@/lib/domain/financial-events";
+import { writeAuditEvent } from "@/lib/domain";
 import { isIdentitySetupCompatibilityMode } from "@/lib/identity/service";
 import { fingerprintOutgoingSale, normalizeRemarks, OUTGOING_SALE_BUSINESS_FIELDS, OUTGOING_SALE_EDITABLE_FIELDS, snapshotSaleFields } from "@/lib/domain/change-requests/fingerprint";
 import { sanitizeError } from "@/lib/utils/sanitize-error";
@@ -354,7 +350,7 @@ export async function listChangeRequests(sessionToken?: string | null) {
 
 export async function decideChangeRequest(
   id: string,
-  decision: { approve: boolean; note?: string },
+  decision: { approve: boolean; note?: string; refundMode?: "ADVANCE" | "REFUND" },
   sessionToken?: string | null,
 ) {
   try {

@@ -80,6 +80,7 @@ export function ChangeRequestsPanel({
   const [isPrincipal, setIsPrincipal] = useState(false);
   const [deciding, setDeciding] = useState<string | null>(null);
   const [note, setNote] = useState("");
+  const [refundMode, setRefundMode] = useState<"ADVANCE" | "REFUND">("ADVANCE");
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
@@ -113,11 +114,12 @@ export function ChangeRequestsPanel({
     setError("");
     setNotice("");
     try {
-      const result = await decideChangeRequest(id, { approve, note }, getSessionToken());
+      const result = await decideChangeRequest(id, { approve, note, refundMode }, getSessionToken());
       if (result.success) {
         setNotice(result.alreadyDecided ? "Already decided earlier; recorded outcome shown." : approve ? "Approved and applied." : "Rejected.");
         setDeciding(null);
         setNote("");
+        setRefundMode("ADVANCE");
         await load();
         if (approve && !result.alreadyDecided) onApplied?.();
       } else {
@@ -195,9 +197,20 @@ export function ChangeRequestsPanel({
                     deciding === r.id ? (
                       <>
                         <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Decision note (optional)" className="h-8 w-56" />
+                        {r.operation === "edit_fields" && (
+                          <select
+                            value={refundMode}
+                            onChange={(e) => setRefundMode(e.target.value as "ADVANCE" | "REFUND")}
+                            className="h-8 rounded-md border bg-background px-2 text-xs"
+                            title="If edited amount < collected"
+                          >
+                            <option value="ADVANCE">Excess as Customer Advance</option>
+                            <option value="REFUND">Excess Refunded to Customer</option>
+                          </select>
+                        )}
                         <Button size="sm" onClick={() => decide(r.id, true)} disabled={busy}>Approve & apply</Button>
                         <Button size="sm" variant="destructive" onClick={() => decide(r.id, false)} disabled={busy}>Reject</Button>
-                        <Button size="sm" variant="ghost" onClick={() => { setDeciding(null); setNote(""); }} disabled={busy}>Back</Button>
+                        <Button size="sm" variant="ghost" onClick={() => { setDeciding(null); setNote(""); setRefundMode("ADVANCE"); }} disabled={busy}>Back</Button>
                       </>
                     ) : (
                       <Button size="sm" variant="outline" onClick={() => setDeciding(r.id)} disabled={busy}>Decide</Button>

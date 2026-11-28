@@ -83,11 +83,9 @@ async function upsertPartyByName(tx: Prisma.TransactionClient, partyName: string
   });
   if (!existing) {
     const row = await tx.party.create({ data: { partyName: name } });
-    try {
-      await writeAuditEvent(tx, { entityName: "Party", entityId: row.id, action: "create", role: "system", after: row });
-    } catch (e) {
-      console.warn("Failed to write audit event for party upsert:", e);
-    }
+    // 9bu F-4: fail-closed audit — if the audit event cannot be written,
+    // the transaction rolls back and nothing is committed.
+    await writeAuditEvent(tx, { entityName: "Party", entityId: row.id, action: "create", role: "system", after: row });
     return row;
   }
   return existing;
@@ -110,11 +108,8 @@ async function upsertVehicleByNumber(tx: Prisma.TransactionClient, vehicleNumber
         companyBodyQty: qty || null,
       },
     });
-    try {
-      await writeAuditEvent(tx, { entityName: "Vehicle", entityId: existing.id, action: "create", role: "system", after: existing });
-    } catch (e) {
-      console.warn("Failed to write audit event for vehicle create:", e);
-    }
+    // 9bu F-4: fail-closed audit
+    await writeAuditEvent(tx, { entityName: "Vehicle", entityId: existing.id, action: "create", role: "system", after: existing });
   } else {
     const updateData: any = {};
     if (partyName && !existing.partyName) updateData.partyName = partyName;
@@ -127,11 +122,8 @@ async function upsertVehicleByNumber(tx: Prisma.TransactionClient, vehicleNumber
         where: { id: existing.id },
         data: updateData,
       });
-      try {
-        await writeAuditEvent(tx, { entityName: "Vehicle", entityId: existing.id, action: "update", role: "system", before, after: existing });
-      } catch (e) {
-        console.warn("Failed to write audit event for vehicle update:", e);
-      }
+      // 9bu F-4: fail-closed audit
+      await writeAuditEvent(tx, { entityName: "Vehicle", entityId: existing.id, action: "update", role: "system", before, after: existing });
     }
   }
 
@@ -250,7 +242,7 @@ export async function saveIncomingBoulder(input: IncomingBoulderInput, pin?: str
         // Sync inventory
         const qtyDiff = row.qty - (before?.qty ?? 0);
         if (qtyDiff !== 0) {
-          await txAdjustInventoryStock(tx, "ROCK", qtyDiff, 'PRODUCTION_IN', row.id, `Boulder Purchase Updated: ${row.vehicleNumber}`);
+          await txAdjustInventoryStock(tx, "ROCK", qtyDiff, 'PRODUCTION_IN', row.id, `Boulder Purchase Updated: ${row.vehicleNumber}`, "CFT");
         }
 
         return row;
@@ -273,8 +265,8 @@ export async function saveIncomingBoulder(input: IncomingBoulderInput, pin?: str
         });
       }
 
-      // Add inventory
-      await txAdjustInventoryStock(tx, "ROCK", row.qty, 'PRODUCTION_IN', row.id, `Boulder Purchase: ${row.vehicleNumber}`);
+      // Add inventory (boulder purchases are measured in CFT per R5-05)
+      await txAdjustInventoryStock(tx, "ROCK", row.qty, 'PRODUCTION_IN', row.id, `Boulder Purchase: ${row.vehicleNumber}`, "CFT");
 
       return row;
     }));
@@ -305,19 +297,17 @@ export async function deleteIncomingBoulder(id: string, pin?: string, sessionTok
       if (before) {
         await tx.incomingBoulder.delete({ where: { id } });
         
-        try {
-          await writeAuditEvent(tx, { entityName: "IncomingBoulder", entityId: id, action: "delete", role: actorName, before });
-        } catch {
-          console.warn(`[Audit Log Warning] Failed to write audit event for IncomingBoulder deletion (ID: ${id})`);
-        }
+        // 9bu F-4: fail-closed audit — if the audit event cannot be written,
+        // the transaction rolls back and nothing is deleted.
+        await writeAuditEvent(tx, { entityName: "IncomingBoulder", entityId: id, action: "delete", role: actorName, before });
 
         if (before.partyId) {
           const p = await tx.party.findUnique({ where: { id: before.partyId } });
           if (p) await recalculatePartyLedger(tx, before.partyId);
         }
 
-        // Revert inventory
-        await txAdjustInventoryStock(tx, "ROCK", -before.qty, 'PRODUCTION_IN', id, `Boulder Purchase Deleted: ${before.vehicleNumber}`);
+        // Revert inventory (CFT per R5-05)
+        await txAdjustInventoryStock(tx, "ROCK", -before.qty, 'PRODUCTION_IN', id, `Boulder Purchase Deleted: ${before.vehicleNumber}`, "CFT");
         
         // Cascade delete associated daybook expense
         const expenseDesc = `Paid for Boulder Purchase (${before.vehicleNumber}) - ${before.partyName}`;

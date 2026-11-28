@@ -180,7 +180,7 @@ export async function runShadowReconciliation(
 
     // 4. Compare local vs cloud
     // 4a. Local-only rows (exist locally but not on cloud)
-    for (const [id, localRow] of localById.entries()) {
+    for (const [id] of localById.entries()) {
       if (!cloudById.has(id)) {
         if (pendingEntityIds.has(id)) {
           mismatches.push({

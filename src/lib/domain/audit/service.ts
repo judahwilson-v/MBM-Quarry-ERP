@@ -5,6 +5,8 @@ type AuditInput = {
   entityId: string;
   action: "create" | "update" | "delete";
   role?: string;
+  actorUserId?: string | null;
+  actorName?: string | null;
   before?: unknown;
   after?: unknown;
   reason?: string | null;
@@ -18,6 +20,8 @@ export async function writeAuditEvent(db: AuditClient, input: AuditInput) {
       entityName: input.entityName,
       entityId: input.entityId,
       action: input.action,
+      actorUserId: input.actorUserId ?? null,
+      actorName: input.actorName ?? input.role ?? null,
       payload: JSON.stringify({
         role: input.role ?? null,
         before: input.before ?? null,

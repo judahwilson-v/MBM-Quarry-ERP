@@ -6,14 +6,15 @@ import { getDb } from "./prisma";
 import { writeAuditEvent } from "@/lib/domain";
 import { triggerAutoSync } from "@/lib/sync/auto-sync";
 import { businessDateKey, businessDayBounds, businessTimestampForWrite } from "@/lib/domain/daybook/business-date";
+import { fromPaise, sumPaise } from "@/lib/domain/money";
 export async function fetchDayBookData(dateString?: string) {
  const db=await getDb();return db.$transaction(async(tx)=>{
   const key=businessDateKey(dateString),label=key.toISOString().slice(0,10);const {start,endExclusive}=businessDayBounds(label);
   const book=await tx.dayBook.findUnique({where:{businessDate:key}});const previous=new Date(key);previous.setUTCDate(previous.getUTCDate()-1);
   const prior=book?null:await tx.dayBook.findUnique({where:{businessDate:previous}});
   const openingCash=book?.openingCashBalance??prior?.closingCashBalance??0,openingBank=book?.openingBankBalance??prior?.closingBankBalance??0;
-  const sales=await tx.outgoingSale.findMany({where:{saleDate:{gte:start,lt:endExclusive}}});
-  const cashSales=sales.reduce((sum,r)=>sum+r.cashPaid,0),bankSales=sales.reduce((sum,r)=>sum+r.bankPaid+r.gPayPaid,0),creditSales=sales.reduce((sum,r)=>sum+r.remainingCredit,0);
+  const sales=await tx.outgoingSale.findMany({where:{voidedAt:null,saleDate:{gte:start,lt:endExclusive}}});
+  const cashSales=fromPaise(sumPaise(sales.map((r)=>r.cashPaid))),bankSales=fromPaise(sumPaise(sales.map((r)=>r.bankPaid))+sumPaise(sales.map((r)=>r.gPayPaid))),creditSales=fromPaise(sumPaise(sales.map((r)=>r.remainingCredit)));
   const result=await paymentCashBook(tx,label,openingCash,openingBank,book?.id,cashSales,bankSales);
   if(!result.available)throw new Error(result.unresolved.join("; "));
   const cashCollections=result.collections.reduce((sum,r)=>sum+r.cashPaid,0),bankCollections=result.collections.reduce((sum,r)=>sum+r.bankPaid+r.gPayPaid,0);
@@ -80,9 +81,8 @@ export async function saveCashTransfer(data: { submissionId: string; type: strin
   });
 
   let row: Awaited<ReturnType<typeof runAttempt>>["row"];
-  let created: boolean;
   try {
-    ({ row, created } = await runAttempt());
+    ({ row } = await runAttempt());
   } catch (error) {
     // A concurrent identical attempt lost the unique race: the winner already
     // committed the same fact (row + Day Book + audit in ONE transaction).
@@ -110,7 +110,6 @@ export async function saveCashTransfer(data: { submissionId: string; type: strin
       throw new Error(CHANGED_INTENT_MESSAGE);
     }
     row = prior;
-    created = false;
   }
 
   // Fire-and-forget: don't block the server action response with sync. A retry

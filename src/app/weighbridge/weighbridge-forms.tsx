@@ -14,12 +14,14 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { createWeighbridgeTicket, completeWeighbridgeTicket } from "@/app/actions/weighbridge";
+import { getSessionToken } from "@/lib/session-client";
 import { Plus, Scale, Truck } from "lucide-react";
 import type { WeighbridgeTicket } from "@prisma/client";
 
 export function NewTicketDialog() {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   
   const [vehicleNumber, setVehicleNumber] = useState("");
   const [ticketType, setTicketType] = useState<"OUTGOING" | "INCOMING">("OUTGOING");
@@ -30,24 +32,34 @@ export function NewTicketDialog() {
     if (!vehicleNumber || !weight) return;
 
     setLoading(true);
-    const result = await createWeighbridgeTicket({
-      vehicleNumber,
-      ticketType,
-      weight: parseFloat(weight)
-    });
+    setError(null);
+    try {
+      const result = await createWeighbridgeTicket(
+        {
+          vehicleNumber,
+          ticketType,
+          weight: parseFloat(weight),
+        },
+        getSessionToken() ?? undefined
+      );
 
-    setLoading(false);
-    if (result.success) {
-      setOpen(false);
-      setVehicleNumber("");
-      setWeight("");
-    } else {
-      alert("Error creating ticket: " + result.message);
+      if (result.success) {
+        setOpen(false);
+        setVehicleNumber("");
+        setWeight("");
+        setError(null);
+      } else {
+        setError(result.message || "Failed to create weighbridge ticket.");
+      }
+    } catch (err: any) {
+      setError(err?.message || "Failed to create weighbridge ticket.");
+    } finally {
+      setLoading(false);
     }
   };
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={(next) => { setOpen(next); if (!next) setError(null); }}>
       <DialogTrigger asChild>
         <Button className="gap-2">
           <Plus className="h-4 w-4" />
@@ -107,6 +119,11 @@ export function NewTicketDialog() {
                 {ticketType === "OUTGOING" ? "Capturing Tare (Empty) Weight" : "Capturing Gross (Loaded) Weight"}
               </p>
             </div>
+            {error ? (
+              <p className="text-sm text-destructive" role="alert">
+                {error}
+              </p>
+            ) : null}
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={loading}>
@@ -133,20 +150,32 @@ export function CompleteTicketDialog({
 }) {
   const [loading, setLoading] = useState(false);
   const [weight, setWeight] = useState("");
+  const [error, setError] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ticket || !weight) return;
 
     setLoading(true);
-    const result = await completeWeighbridgeTicket(ticket.id, parseFloat(weight));
-    setLoading(false);
+    setError(null);
+    try {
+      const result = await completeWeighbridgeTicket(
+        ticket.id,
+        parseFloat(weight),
+        getSessionToken() ?? undefined
+      );
 
-    if (result.success) {
-      onOpenChange(false);
-      setWeight("");
-    } else {
-      alert("Error completing ticket: " + result.message);
+      if (result.success) {
+        onOpenChange(false);
+        setWeight("");
+        setError(null);
+      } else {
+        setError(result.message || "Failed to complete weighbridge ticket.");
+      }
+    } catch (err: any) {
+      setError(err?.message || "Failed to complete weighbridge ticket.");
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -156,7 +185,7 @@ export function CompleteTicketDialog({
   const firstWeight = isIncoming ? ticket.grossWeight : ticket.tareWeight;
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(next) => { if (!next) setError(null); onOpenChange(next); }}>
       <DialogContent className="sm:max-w-[425px]">
         <form onSubmit={handleSubmit}>
           <DialogHeader>
@@ -193,6 +222,11 @@ export function CompleteTicketDialog({
                 {isIncoming ? "Capturing Tare (Empty) Weight" : "Capturing Gross (Loaded) Weight"}
               </p>
             </div>
+            {error ? (
+              <p className="text-sm text-destructive" role="alert">
+                {error}
+              </p>
+            ) : null}
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={loading}>

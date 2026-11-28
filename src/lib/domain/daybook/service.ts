@@ -4,6 +4,7 @@ import { projectDayBookExpense } from "./projector";
 import type { DayBookExpenseInput, DayBookOpeningBalanceInput } from "./types";
 import { paymentCashBook } from "./payment-summary";
 import { businessDateKey, businessDayBounds } from "./business-date";
+import { fromPaise, sumPaise } from "@/lib/domain/money";
 
 type DayBookRecord = {
   id: string;
@@ -52,10 +53,10 @@ export async function recalculateDayBook(tx: Prisma.TransactionClient, dayBook: 
     where: { dayBookId: dayBook.id },
   });
 
-  const cashSalesTotal = sales.reduce((sum, entry) => sum + entry.cashAmount, 0);
-  const bankSalesTotal = sales.reduce((sum, entry) => sum + entry.bankAmount, 0);
-  const gPaySalesTotal = sales.reduce((sum, entry) => sum + entry.gPayAmount, 0);
-  const expenseTotal = expenses.reduce((sum, entry) => sum + entry.amount, 0);
+  const cashSalesTotal = fromPaise(sumPaise(sales.map((entry) => entry.cashAmount)));
+  const bankSalesTotal = fromPaise(sumPaise(sales.map((entry) => entry.bankAmount)));
+  const gPaySalesTotal = fromPaise(sumPaise(sales.map((entry) => entry.gPayAmount)));
+  const expenseTotal = fromPaise(sumPaise(expenses.map((entry) => entry.amount)));
   const summary = await paymentCashBook(tx, label, dayBook.openingCashBalance, dayBook.openingBankBalance, dayBook.id, cashSalesTotal, bankSalesTotal + gPaySalesTotal);
   if (!summary.available) throw new Error(summary.unresolved.join("; "));
   const closingCashBalance = summary.closingCash;

@@ -34,7 +34,9 @@ it.each([undefined,'wrong-synthetic-pin','424242'])('server edit refuses absent/
 it('actual synthetic edit PIN updates the expense while preserving canonical business date, type and financial identities',async()=>{
  const row=await makeExpense();expect(row.success).toBe(true);const event=await state.db.financialEvent.findFirst();const projection=await state.db.dayBookExpenseEntry.findFirst();
  expect((await saveExpense({id:row.data!.id,expenseDate:'2026-11-09',expenseType:'LABOUR',amount:210},'313131')).success).toBe(true);
- expect((await state.db.expense.findFirst()).amount).toBe(210);expect((await state.db.financialEvent.findFirst()).eventId).toBe(event.eventId);expect((await state.db.dayBookExpenseEntry.findFirst()).id).toBe(projection.id);expect((await state.db.dayBook.findFirst()).expenseTotal).toBe(210);
+ const events=await state.db.financialEvent.findMany({where:{entityId:row.data!.id},orderBy:{createdAt:'asc'}});
+ expect(events).toHaveLength(2);expect(events[0].eventId).toBe(event.eventId);expect((events[1].payload as any).supersedesEventId).toBe(event.eventId);
+ expect((await state.db.expense.findFirst()).amount).toBe(210);expect((await state.db.dayBookExpenseEntry.findFirst()).id).toBe(projection.id);expect((await state.db.dayBookExpenseEntry.findFirst()).sourceEventId).toBe(events[1].eventId);expect((await state.db.dayBook.findFirst()).expenseTotal).toBe(210);
  expect(await state.db.auditLog.count({where:{entityId:row.data!.id,action:'update'}})).toBe(1);
 });
 it('edit form forwards the entered edit password to server action (AST contract, not a browser test)',()=>{

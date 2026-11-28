@@ -58,13 +58,16 @@ function validateBuild() {
     }
   }
 
-  // Also check the release output directory for leaked files
-  const releaseDir = path.join(projectRoot, 'release-v2', 'win-unpacked', 'resources');
-  if (fs.existsSync(releaseDir)) {
-    for (const forbidden of ['local.db', 'production.env', '.env.production']) {
-      const leaked = findFileRecursive(releaseDir, forbidden);
-      if (leaked) {
-        forbiddenResources.push(`FORBIDDEN file found in release output: ${leaked}`);
+  // Also check .next/standalone and any release unpacked output directory for leaked files
+  const scanRoots = [
+    path.join(projectRoot, '.next', 'standalone'),
+    path.join(projectRoot, 'release-v2', 'win-unpacked', 'resources'),
+  ];
+  for (const scanDir of scanRoots) {
+    if (fs.existsSync(scanDir)) {
+      const leakedFiles = findForbiddenFilesRecursive(scanDir);
+      for (const leaked of leakedFiles) {
+        forbiddenResources.push(`FORBIDDEN file found in build output: ${leaked}`);
       }
     }
   }
@@ -86,19 +89,29 @@ function validateBuild() {
   }
 }
 
-function findFileRecursive(dir, filename) {
+function isForbiddenBuildFile(name) {
+  if (name === '.env.example') return false;
+  return (
+    /^\.env(\..+)?$/i.test(name) ||
+    name === 'production.env' ||
+    name === 'sync-credentials.enc' ||
+    /\.(db|sqlite|sqlite3)(-wal|-shm)?$/i.test(name)
+  );
+}
+
+function findForbiddenFilesRecursive(dir) {
+  const results = [];
   try {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        const found = findFileRecursive(full, filename);
-        if (found) return found;
-      } else if (entry.name === filename) {
-        return full;
+        results.push(...findForbiddenFilesRecursive(full));
+      } else if (isForbiddenBuildFile(entry.name)) {
+        results.push(full);
       }
     }
   } catch (e) {}
-  return null;
+  return results;
 }
 
 validateBuild();

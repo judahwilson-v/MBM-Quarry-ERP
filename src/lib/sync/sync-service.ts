@@ -4,7 +4,6 @@ import { findLegacyRowsAfter, isActiveOutboxEntity } from './legacy-pending';
 import { getDb } from "@/lib/prisma";
 import { createSyncClient } from "@/lib/supabase/client-sync";
 import {
-  AUDIT_ENTITY_ALIASES_REVERSE,
   DIRECT_PUSH_MODELS,
   extractEntityData,
   getRowTimestamp,
@@ -91,6 +90,59 @@ export interface SyncResult {
   status: "IDLE" | "ERROR" | "PARTIAL_SUCCESS";
 }
 
+/**
+ * R5-09 / T21 Single-Quarry Launch Guard: verifies local AppMeta["quarry_site_id"]
+ * (falling back to GlobalSettings.quarrySiteId on upgraded single-site DBs) matches
+ * remote public.global_settings(id = 'default').quarry_site_id before any sync I/O.
+ */
+export async function verifyQuarrySiteLock(
+  db: Awaited<ReturnType<typeof getDb>>,
+  supabase: Awaited<ReturnType<typeof createSyncClient>>
+): Promise<string> {
+  const [siteMeta, localSettings] = await Promise.all([
+    db.appMeta.findUnique({ where: { key: "quarry_site_id" } }),
+    db.globalSettings.findUnique({
+      where: { id: "default" },
+      select: { quarrySiteId: true },
+    }),
+  ]);
+  const localSiteId = (
+    siteMeta?.value?.trim() ||
+    localSettings?.quarrySiteId?.trim() ||
+    ""
+  ).toLowerCase();
+
+  const { data: remoteSettings, error: remoteError } = await supabase
+    .from("global_settings")
+    .select("id,quarry_site_id")
+    .eq("id", "default")
+    .maybeSingle();
+
+  if (remoteError) {
+    throw new Error(`Site lock check failed: ${remoteError.message}`);
+  }
+  const remoteSiteId =
+    typeof remoteSettings?.quarry_site_id === "string"
+      ? remoteSettings.quarry_site_id.trim().toLowerCase()
+      : "";
+  if (!remoteSettings || !remoteSiteId) {
+    throw new Error(
+      "Site lock missing: remote public.global_settings.quarry_site_id is missing or empty."
+    );
+  }
+  if (!localSiteId) {
+    throw new Error(
+      `Site lock missing locally: local quarry_site_id is unset; this cloud project is locked to ${remoteSiteId}`
+    );
+  }
+  if (localSiteId !== remoteSiteId) {
+    throw new Error(
+      `Site mismatch: this cloud project is locked to ${remoteSiteId}`
+    );
+  }
+  return remoteSiteId;
+}
+
 export async function pushSync(): Promise<SyncResult> {
   return withSyncLease("push", async () => {
     let pushedCount = 0;
@@ -102,6 +154,8 @@ export async function pushSync(): Promise<SyncResult> {
     const supabase = await createSyncClient();
 
     try {
+      await verifyQuarrySiteLock(db, supabase);
+
       // 1. Get sync state
       let syncState = await db.syncState.findUnique({ where: { id: "default" } });
       if (!syncState) {
@@ -426,9 +480,10 @@ export async function pushSync(): Promise<SyncResult> {
       errorsList.push({ table: "global", error: topErrorMsg });
 
       try {
-        await db.syncState.update({
+        await db.syncState.upsert({
           where: { id: "default" },
-          data: { status: "ERROR", lastError: topErrorMsg }
+          update: { status: "ERROR", lastError: topErrorMsg },
+          create: { id: "default", lastSyncedAt: new Date(0), status: "ERROR", lastError: topErrorMsg },
         });
       } catch (dbErr) {
         console.error("[Sync Push] Failed to update syncState on error:", dbErr);
@@ -456,6 +511,8 @@ export async function pullSync(): Promise<SyncResult> {
     const supabase = await createSyncClient();
 
     try {
+      await verifyQuarrySiteLock(db, supabase);
+
       // 1. Get pull state
       let pullState = await db.syncState.findUnique({ where: { id: "pull_state" } });
       if (!pullState) {
@@ -703,9 +760,10 @@ export async function pullSync(): Promise<SyncResult> {
       errorsList.push({ table: "global", error: topErrorMsg });
 
       try {
-        await db.syncState.update({
+        await db.syncState.upsert({
           where: { id: "pull_state" },
-          data: { status: "ERROR", lastError: topErrorMsg }
+          update: { status: "ERROR", lastError: topErrorMsg },
+          create: { id: "pull_state", lastSyncedAt: new Date(0), status: "ERROR", lastError: topErrorMsg },
         });
       } catch (dbErr) {
         console.error("[Sync Pull] Failed to update pull syncState on error:", dbErr);
@@ -973,39 +1031,6 @@ export async function checkRestoreEligibility(): Promise<{
     hasExistingData,
     warnings,
   };
-}
-
-async function fetchAllRows(
-  supabase: Awaited<ReturnType<typeof createSyncClient>>,
-  table: string,
-  timeColumn: string
-): Promise<{ rows: any[]; error: string | null }> {
-  const PAGE_SIZE = 1000;
-  const allRows: any[] = [];
-  let offset = 0;
-  let hasMore = true;
-
-  while (hasMore) {
-    const { data, error } = await supabase
-      .from(table)
-      .select(syncReadProjection(table))
-      .order(timeColumn, { ascending: true })
-      .range(offset, offset + PAGE_SIZE - 1);
-
-    if (error) {
-      return { rows: allRows, error: `Fetch failed at offset ${offset}: ${error.message}` };
-    }
-
-    if (data && data.length > 0) {
-      allRows.push(...data);
-      offset += data.length;
-      hasMore = data.length === PAGE_SIZE;
-    } else {
-      hasMore = false;
-    }
-  }
-
-  return { rows: allRows, error: null };
 }
 
 /**

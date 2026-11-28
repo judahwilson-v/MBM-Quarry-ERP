@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { handlePrint } from "@/lib/utils/print";
 import { Button } from "@/components/ui/button";
 import { getEmployeeLedger, saveEmployeeLedgerEntry, listEmployees } from "@/app/actions/employees";
+import { getSessionToken } from "@/lib/session-client";
 import { formatCurrency } from "@/lib/utils";
 import { exportToExcel } from "@/lib/export";
 import Link from "next/link";
@@ -55,10 +56,13 @@ export function EmployeeLedgerPage({ id }: { id: string }) {
     try {
       if (!form.amount) throw new Error("Amount is required");
       
-      await saveEmployeeLedgerEntry({
-        employeeId: id,
-        ...form
-      });
+      await saveEmployeeLedgerEntry(
+        {
+          employeeId: id,
+          ...form,
+        },
+        getSessionToken() ?? undefined
+      );
       setMessage("Ledger entry saved successfully!");
       setForm({ ...form, amount: "", description: "", cashPaid: "" });
       await load();

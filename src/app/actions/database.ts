@@ -154,7 +154,7 @@ export async function restoreLocalBackup(filename: string, sessionToken?: string
     let intentToken: string;
     try {
       intentToken = beginRestartIntent();
-    } catch (intentError) {
+    } catch {
       endRestore();
       return { success: false, message: "Could not prepare the restore safely. The database was not changed. Restart the application and try again." };
     }

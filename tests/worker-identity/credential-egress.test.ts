@@ -6,6 +6,7 @@ import { omitCredentialFields, projectSyncRecord } from "@/lib/sync/credential-h
 const state = vi.hoisted(() => ({ db: null as any, calls: [] as { table: string; row: any }[] }));
 vi.mock("@/lib/prisma", () => ({ getDb: async () => state.db }));
 vi.mock("@/lib/supabase/client-sync", () => ({ createSyncClient: () => ({ from: (table: string) => ({
+  select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: table === "global_settings" ? { id: "default", quarry_site_id: "palakkad-main" } : null, error: null }) }) }),
   upsert: async (row: any) => { state.calls.push({ table, row }); return { error: null }; },
   delete: () => ({ lt: async () => ({ error: null }) }),
 }) }) }));
@@ -21,6 +22,7 @@ beforeAll(async () => {
   await state.db.auditLog.deleteMany();
   await state.db.syncOutboxEvent.deleteMany();
   await state.db.syncState.deleteMany();
+  await state.db.appMeta.upsert({ where: { key: "quarry_site_id" }, update: { value: "palakkad-main" }, create: { key: "quarry_site_id", value: "palakkad-main" } });
 });
 afterAll(async () => state.db.$disconnect());
 it("sync projection removes both credential spellings and preserves dates/business fields without changing input", () => {

@@ -1,10 +1,10 @@
 ---
 type: checkpoint
-title: "Phase 0-1 Execution Checkpoint — 28 Nov 2026 09:36 IST"
-last_updated: "2026-11-28T09:58:00+05:30"
-session_model: "Claude Opus 4.6 (Thinking)"
-reason: "Quota may expire before completion — saving full state for session continuity"
-tags: [checkpoint, remediation, phase-0, phase-1]
+title: "Phase 0-4 Execution Checkpoint — 28 Nov 2026 15:37 IST"
+last_updated: "2026-11-28T15:37:00+05:30"
+session_model: "Gemini / Opus Continuation"
+reason: "Persistent milestone checkpoint after completing Phases 2, 3, and 4 remediation and full local verification"
+tags: [checkpoint, remediation, phase-0, phase-1, phase-2, phase-3, phase-4]
 moc: "[[AI_HANDOFF]]"
 ---
 
@@ -247,4 +247,35 @@ Obsidian Vault:   E:\project (live — docs appear instantly)
 4. **🟡 P1.4 — Create Owner Accounts**: Create VIJAI and AJAI Supabase Auth accounts
 
 ### Question for Owner
-5. **P0.4 — Nov 16 Archives**: Do you still have the Nov 16 source archive (33,651 bytes, 11 files)? If not, we'll use the Nov 13 fallback and rebuild the missing pieces.
+5. **P0.4 — Nov 16 Archives**: Resolved via Nov 13 ZIP floor + clean Phase 3 re-implementation (`weighbridge-guards`, `party-summary`, `reports`, `FleetPage`).
+
+---
+
+## 6. PHASES 2, 3 & 4 EXECUTION SUMMARY (Completed 28 Nov 2026 ~15:37 IST)
+
+### Completed & Verified on Branch `remediation/v2.5-release-prep`
+- **Phase 2 (`P2.1`–`P2.6`)**:
+  - Windows DPAPI (`safeStorage`) sync credential vault (`desktop/main.js`, `desktop/preload.js`, `src/app/api/sync/authorize-dpapi/route.ts`) replacing plaintext `resources/env/production.env`.
+  - Async `stopNextProcess()` with Windows `taskkill /T /F` fallback, Prisma `*query_engine*.node` startup health check, per-boot `MBM_SETUP_BOOT_TOKEN`, multi-owner/employee commissioning (`bootstrapFirstRunIdentity()` & `/setup`), and `requirePrivilegedActor` multi-owner (`OWNER_PRINCIPALS_KEY`) gate.
+  - `src/lib/prisma.ts:59` switched `PRAGMA busy_timeout = 5000;` to `$queryRawUnsafe` (fixing Prisma 6.19.3 `Execute returned results` failure on `getDb()`).
+  - Build & standalone hygiene: `scripts/build-app.js` isolates `next build` prerendering into an ephemeral `os.tmpdir()` DB, `scripts/copy-prisma-engine.js` strips `.env*`/`*.db*`/`sync-credentials.enc` from `.next/standalone`, and `scripts/validate-build.js` + `.gitignore` forbid leaking local `.env*`/DB files.
+- **Phase 3 (`P3.1`–`P3.7`)**:
+  - `P3.1`: Bounded weighbridge queue (`MAX_QUEUE=25`), `AbortController` cleanup, actor gates, atomic status guards, negative/net-weight checks, `"update"` `VOID` sync audit.
+  - `P3.2`–`P3.4`: Snapshot-consistent `getReportData()` + structured print layout, integer-paise `getPartySummary` CTE with `R5-02` `customerAdvance` (`>= 0`), functional 4-tab `FleetPage`.
+  - `P3.5`: Integer-paise `money.ts`, additive SQLite migration `009_sale_void_and_actor_audit.ts` + Supabase migration `20261128000000_phase3_void_actor_site_lock.sql`, `R5-01` weekly archival + 3-month previewed owner deletion, `R5-03` `3b`/`3c` (`VOID` reversals + `REFUND`/`ADVANCE`), `R5-07` DayBook/Employee/auth persistent lockouts (`AppMeta`), F04 immutable expense supersession, setup-mode `saveSale(id)` financial event/DayBook parity (`sales.ts`), fail-closed audit removals (`9bu F-4`).
+  - `P3.6`–`P3.7`: Verified `1..100` Book/Slip flow & 29/29 `legacy` `F09` defaults; implemented `verifyQuarrySiteLock()` + `syncState.upsert` catch safety on `pushSync`/`pullSync` (`R5-09`, `T21`).
+- **Phase 4 (`P4.1`–`P4.3`)**:
+  - Verified `sync-completeness` & `schema-consistency`; added real v1..v8 -> v9 upgrade suite (`tests/inventory/migration-001-to-009.test.ts`); updated all 8 `tests/*/runner.mjs` & `network-deny.cjs` for Windows + Linux; created unified `scripts/run-test-suites.mjs`; fixed ESLint errors (`next lint` = 0 errors); hardened `.github/workflows/ci.yml` (`branches: [main, "repair/**", "remediation/**"]`, secret/DB guards, full test/phase/build validation).
+
+### Verified Command Results (28 Nov 2026)
+- `npx tsc --noEmit`: passed (`0` errors)
+- `npm run lint`: passed (`0` errors; 2 pre-existing `react-hooks/exhaustive-deps` warnings)
+- `npm test`: passed — `71` Vitest files / `434` tests (15 root files / 74 tests + isolated sub-suites via `run-test-suites.mjs`) + `5` standalone `tsx` scripts (`ledger-replay`, `sync-config`, `system-info`, `dashboard-metrics`, `sale-edit-proposal`)
+  - Scope note: On Windows, symlink/chmod/POSIX-fd crash suites in `tests/backup-restore` and `tests/restore-control` remain POSIX Linux CI only (while `restore-retained-client.test.ts` `6/6` + `restore-control/foundation.test.ts` `5/5` passed on Windows); `tests/sync-diagnostic/process-bootstrap.test.ts` excluded due to absent `first-run-child.ts`.
+- `npx prisma validate`, `npm run build` (`38` routes), `node scripts/validate-build.js`: all passed with zero `.env*`/`*.db*` artifacts in `prisma/` or `.next/standalone`.
+- `phase2:verify` (offline parity + pg schema + manifest), `phase3:verify` (`5/5`), `phase4:verify` (`5/5`), `phase5:verify`, `phase6:verify` (`0,1,3,4,5,6`), `phase7:verify`: all passed (`Latest SQLite: 009_sale_void_and_actor_audit`).
+
+### Next Up Once Owner Unblocks P0.2 / P1.2–P1.4
+1. Push `remediation/v2.5-release-prep` (after `P0.2`) and confirm `.github/workflows/ci.yml` turns green.
+2. Execute `P1.3`–`P1.5` SQL/Auth verification & apply `supabase/migrations/20261128000000_phase3_void_actor_site_lock.sql` on `MBM1`.
+3. Proceed to Phase 5 (`MBM-Owner-Dashboard` `7038ab0` -> `main`), Phase 6 (Palakkad clean-start DB + 99-vehicle CSV + live sync), Phase 7 (`MBM-Quarry-ERP-updates` 4-stage split).

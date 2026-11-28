@@ -9,6 +9,7 @@ import { formatCurrency, todayInputValue } from "@/lib/utils";
 import { UserCircle } from "lucide-react";
 import { fetchDayBookData, saveCashTransfer, logDayBookAudit } from "@/lib/daybook-actions";
 import { saveDayBookOpeningBalances } from "@/app/actions/daybook_offline";
+import { getSessionToken } from "@/lib/session-client";
 import { usePrompt } from "@/components/ui/prompt-provider";
 import { handlePrint } from "@/lib/utils/print";
 import { parseTransferDraft, restoreTransferDraft, transferDraftNotice, TRANSFER_DRAFT_KEY, type TransferDraft } from "@/lib/transfer-draft";
@@ -72,7 +73,7 @@ export function DayBookPage() {
         openingBankBalance: type === "bank" ? numVal : (data?.openingBank ?? 0),
       };
       
-      await saveDayBookOpeningBalances(payload);
+      await saveDayBookOpeningBalances(payload, getSessionToken() ?? undefined);
       
       await logDayBookAudit({
         userName,
@@ -85,8 +86,8 @@ export function DayBookPage() {
       });
 
       await loadData();
-    } catch {
-      alert("Failed to update opening balance.");
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Failed to update opening balance.");
     }
   };
 
@@ -173,9 +174,9 @@ export function DayBookPage() {
   if (loadError) {
     return (
       <div role="alert" className="space-y-3 p-6">
-        <p className="font-medium text-destructive">This day's balance cannot be shown.</p>
+        <p className="font-medium text-destructive">This day&apos;s balance cannot be shown.</p>
         <p className="text-sm text-muted-foreground">
-          Some financial records for this day could not be verified, so no totals are shown instead of showing wrong figures. Please ask the administrator to review the day's records.
+          Some financial records for this day could not be verified, so no totals are shown instead of showing wrong figures. Please ask the administrator to review the day&apos;s records.
         </p>
         <Button variant="outline" onClick={() => void loadData()}>Try again</Button>
       </div>

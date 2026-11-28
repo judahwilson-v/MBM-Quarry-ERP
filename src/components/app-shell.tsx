@@ -235,10 +235,11 @@ function ShellSync() {
   const runPoll = useCallback(async () => {
     let hasError = false;
     try {
-      let [status, online] = await Promise.all([
+      const [initialStatus, online] = await Promise.all([
         fetchSyncStatus(),
         fetchOnlineStatus(),
       ]);
+      let status = initialStatus;
       // The existing status poll also retries work saved while offline.
       // Failure follows the same bounded-backoff cadence, not a second timer.
       await deliverPendingOnPoll(status, online, syncBusy, async () => {

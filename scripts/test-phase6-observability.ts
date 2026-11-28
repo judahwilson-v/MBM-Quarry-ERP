@@ -58,9 +58,11 @@ async function main() {
   const tempDir = path.join(process.cwd(), ".tmp-test");
   fs.mkdirSync(tempDir, { recursive: true });
   const dbPath = path.join(tempDir, `phase6-health-${randomUUID()}.db`);
+  const prevDbUrl = process.env.DATABASE_URL;
+  process.env.DATABASE_URL = `file:${dbPath.replace(/\\/g, "/")}`;
 
   const db = new PrismaClient({
-    datasources: { db: { url: `file:${dbPath.replace(/\\/g, "/")}` } },
+    datasources: { db: { url: process.env.DATABASE_URL } },
   });
 
   try {
@@ -167,8 +169,16 @@ async function main() {
     const auditCountBefore = await db.auditLog.count();
     const syncStateBefore = await db.syncState.count();
 
+    // Seed active outbox mode for Material strictly during Checkpoint 1 read check, then reset to legacy default
+    const {
+      setDeliveryMode: setCheckpoint1DeliveryMode,
+      resetDeliveryModes: resetCheckpoint1DeliveryModes,
+    } = await import("../src/lib/sync/delivery-gate");
+    setCheckpoint1DeliveryMode("Material", "outbox");
+
     // Read DetailedSyncHealth
     const health = await getDetailedSyncHealth(db);
+    resetCheckpoint1DeliveryModes();
 
     // Capture DB snapshot counts after reading health
     const outboxCountAfter = await db.syncOutboxEvent.count();
@@ -849,17 +859,37 @@ async function main() {
 
     // 4. Safe staged restore integrity
     const { checkRestoreEligibility, fullRestoreFromSupabase } = await import("../src/lib/sync/sync-service");
-    const restoreEligibility = await checkRestoreEligibility();
-    if (typeof restoreEligibility.eligible !== "boolean" || !Array.isArray(restoreEligibility.warnings)) {
-      throw new Error("checkRestoreEligibility must return valid structured eligibility object");
+    if (typeof fullRestoreFromSupabase !== "function") {
+      throw new Error("fullRestoreFromSupabase export missing");
     }
-    console.log("✅ Safe staged restore is the sole restore mechanism, enforcing pre-flight eligibility and journal safety.");
+    if (process.env.MBM_SYNC_USERNAME && process.env.MBM_SYNC_PASSWORD) {
+      const restoreEligibility = await checkRestoreEligibility();
+      if (typeof restoreEligibility.eligible !== "boolean" || !Array.isArray(restoreEligibility.warnings)) {
+        throw new Error("checkRestoreEligibility must return valid structured eligibility object");
+      }
+      console.log("✅ Safe staged restore is the sole restore mechanism, enforcing pre-flight eligibility and journal safety.");
+    } else {
+      let failedClosed = false;
+      try {
+        await checkRestoreEligibility();
+      } catch {
+        failedClosed = true;
+      }
+      if (!failedClosed) {
+        throw new Error("checkRestoreEligibility must fail closed when sync credentials are absent.");
+      }
+      console.log("✅ Safe staged restore offline fail-closed verified (no sync credentials in CI/local offline mode).");
+    }
 
     console.log("\n===============================================================================");
     console.log("✅ Phase 6 Checkpoints 0, 1, 3, 4, 5, & 6 Verification PASSED.");
     console.log("===============================================================================\n");
   } finally {
+    const { disconnectDatabase } = await import("../src/lib/prisma");
+    await disconnectDatabase().catch(() => {});
     await db.$disconnect();
+    if (prevDbUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = prevDbUrl;
     try {
       if (fs.existsSync(dbPath)) fs.unlinkSync(dbPath);
       const wal = `${dbPath}-wal`;

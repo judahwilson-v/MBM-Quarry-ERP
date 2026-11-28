@@ -9,7 +9,8 @@ import {
   VoidWeighbridgeTicketSchema,
 } from "@/lib/validators/schemas";
 import { sanitizeError } from "@/lib/utils/sanitize-error";
-import { requireActor, requirePrivilegedActor } from "@/app/actions/auth";
+import { requireActor } from "@/app/actions/auth";
+import { requireControlActor } from "@/lib/identity/control";
 import { writeAuditEvent } from "@/lib/domain";
 
 // ---------------------------------------------------------------------------
@@ -24,17 +25,21 @@ const ALLOCATION_QUEUE_TIMEOUT_MS = 10_000;
 type QueueEntry = {
   resolve: () => void;
   reject: (err: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
+  cleanup: () => void;
 };
 
 const allocationQueue: QueueEntry[] = [];
 let queueProcessing = false;
 
-async function acquireAllocationSlot(): Promise<void> {
+async function acquireAllocationSlot(signal?: AbortSignal): Promise<void> {
   if (!queueProcessing) {
     // No contention — take the slot immediately
     queueProcessing = true;
     return;
+  }
+
+  if (signal?.aborted) {
+    throw new Error("Weighbridge ticket allocation aborted.");
   }
 
   if (allocationQueue.length >= MAX_ALLOCATION_QUEUE_DEPTH) {
@@ -43,22 +48,58 @@ async function acquireAllocationSlot(): Promise<void> {
     );
   }
 
+  const controller = new AbortController();
+
   return new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      // Evict this entry from the queue on timeout
-      const idx = allocationQueue.findIndex((e) => e.resolve === resolve);
+    let settled = false;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      controller.signal.removeEventListener("abort", onAbort);
+      signal?.removeEventListener("abort", onExternalAbort);
+    };
+
+    const evictAndReject = (message: string) => {
+      if (settled) return;
+      settled = true;
+      const idx = allocationQueue.indexOf(entry);
       if (idx !== -1) allocationQueue.splice(idx, 1);
-      reject(new Error("Weighbridge ticket allocation timed out. Please retry."));
+      cleanup();
+      reject(new Error(message));
+    };
+
+    const onAbort = () => evictAndReject("Weighbridge ticket allocation timed out. Please retry.");
+    const onExternalAbort = () => evictAndReject("Weighbridge ticket allocation aborted.");
+
+    const timer = setTimeout(() => {
+      controller.abort();
     }, ALLOCATION_QUEUE_TIMEOUT_MS);
 
-    allocationQueue.push({ resolve, reject, timer });
+    const entry: QueueEntry = {
+      resolve: () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve();
+      },
+      reject: (err: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      },
+      cleanup,
+    };
+
+    controller.signal.addEventListener("abort", onAbort, { once: true });
+    signal?.addEventListener("abort", onExternalAbort, { once: true });
+    allocationQueue.push(entry);
   });
 }
 
 function releaseAllocationSlot(): void {
   const next = allocationQueue.shift();
   if (next) {
-    clearTimeout(next.timer);
     next.resolve();
   } else {
     queueProcessing = false;
@@ -129,14 +170,14 @@ export async function createWeighbridgeTicket(
   },
   sessionToken?: string | null
 ) {
-  // Actor gate: require authenticated session once enrollment is complete
-  const actor = await requireActor(sessionToken);
-
+  let actor;
   let validatedData;
   try {
+    // Actor gate: require authenticated session once enrollment is complete
+    actor = await requireActor(sessionToken);
     validatedData = validateWithSchema(CreateWeighbridgeTicketSchema, data);
   } catch (error: any) {
-    return { success: false, message: sanitizeError(error) };
+    return { success: false as const, message: sanitizeError(error) };
   }
 
   // Acquire bounded allocation slot (serializes ticket-number assignment)
@@ -243,11 +284,11 @@ export async function completeWeighbridgeTicket(
   finalWeight: number,
   sessionToken?: string | null
 ) {
-  // Actor gate
-  const actor = await requireActor(sessionToken);
-
+  let actor;
   let validatedData;
   try {
+    // Actor gate: require authenticated session once enrollment is complete
+    actor = await requireActor(sessionToken);
     validatedData = validateWithSchema(CompleteWeighbridgeTicketSchema, { ticketId, finalWeight });
   } catch (error: any) {
     return { success: false as const, message: sanitizeError(error) };
@@ -389,14 +430,14 @@ export async function voidWeighbridgeTicket(
   remarks: string,
   sessionToken?: string | null
 ) {
-  // Privileged actor gate: voiding requires owner approval per R5-07
-  const actor = await requirePrivilegedActor(sessionToken);
-
+  let actor;
   let validatedData;
   try {
+    // Control actor gate: voiding requires owner approval per R5-07 once enrolled
+    actor = await requireControlActor(sessionToken);
     validatedData = validateWithSchema(VoidWeighbridgeTicketSchema, { ticketId, remarks });
   } catch (error: any) {
-    return { success: false, message: sanitizeError(error) };
+    return { success: false as const, message: sanitizeError(error) };
   }
 
   try {
@@ -423,14 +464,19 @@ export async function voidWeighbridgeTicket(
         };
       }
 
-      // Audit: record ticket void (P3.1 / 9bu F-4)
+      const updatedTicket = await tx.weighbridgeTicket.findUnique({
+        where: { id: validatedData.ticketId },
+      });
+
+      // Audit with action="update" so sync upserts status="VOID" remotely
+      // instead of deleting the cloud record (P3.1 / 9bu F-4).
       await writeAuditEvent(tx, {
         entityName: "WeighbridgeTicket",
         entityId: validatedData.ticketId,
-        action: "delete",
-        role: actor.name,
+        action: "update",
+        role: actor?.name ?? "system",
         before: { status: "FIRST_WEIGHT" },
-        after: { status: "VOID", remarks: validatedData.remarks },
+        after: updatedTicket ?? { status: "VOID", remarks: validatedData.remarks },
       });
 
       return { success: true as const };

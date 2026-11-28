@@ -1,6 +1,7 @@
-const { app, BrowserWindow, dialog, Notification, ipcMain } = require("electron");
+const { app, BrowserWindow, dialog, Notification, ipcMain, safeStorage } = require("electron");
 const path = require("path");
 const fs = require("fs");
+const crypto = require("crypto");
 const { spawn } = require("child_process");
 const http = require("http");
 const net = require("net");
@@ -11,27 +12,94 @@ const log = require("electron-log");
 log.transports.file.level = "info";
 autoUpdater.logger = log;
 
-// Load production env file when packaged
+const ALLOWED_SYNC_ENV_KEYS = new Set([
+  "NEXT_PUBLIC_SUPABASE_URL",
+  "NEXT_PUBLIC_SUPABASE_ANON_KEY",
+  "MBM_SYNC_USERNAME",
+  "MBM_SYNC_PASSWORD",
+  "MBM_SYNC_USER_ID",
+]);
+
+function getSyncCredentialsPath() {
+  return path.join(app.getPath("userData"), "sync-credentials.enc");
+}
+
+function sanitizeSyncCredentials(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out = {};
+  for (const key of ALLOWED_SYNC_ENV_KEYS) {
+    if (typeof raw[key] === "string" && raw[key].trim()) {
+      out[key] = raw[key].trim();
+    }
+  }
+  return out;
+}
+
+// Read Windows DPAPI-encrypted sync credentials from userData (never bundled
+// in installer resources, source files, or logs).
+function readSyncCredentials() {
+  const credPath = getSyncCredentialsPath();
+  if (!fs.existsSync(credPath)) return {};
+  try {
+    if (!safeStorage.isEncryptionAvailable()) {
+      console.error("safeStorage encryption unavailable; refusing to decode stored sync credentials.");
+      return {};
+    }
+    const encrypted = fs.readFileSync(credPath);
+    const decrypted = safeStorage.decryptString(encrypted);
+    return sanitizeSyncCredentials(JSON.parse(decrypted));
+  } catch (err) {
+    console.error("Failed to decrypt sync-credentials.enc:", err.message);
+    return {};
+  }
+}
+
+function writeSyncCredentials(creds) {
+  if (!safeStorage.isEncryptionAvailable()) {
+    throw new Error("Windows DPAPI encryption (safeStorage) is unavailable on this machine.");
+  }
+  const clean = sanitizeSyncCredentials(creds);
+  if (!clean.MBM_SYNC_USERNAME || !clean.MBM_SYNC_PASSWORD || !clean.MBM_SYNC_USER_ID || !clean.NEXT_PUBLIC_SUPABASE_URL || !clean.NEXT_PUBLIC_SUPABASE_ANON_KEY) {
+    throw new Error("All Supabase URL, public client key, and sync account credentials are required.");
+  }
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(clean.NEXT_PUBLIC_SUPABASE_URL);
+  } catch {
+    throw new Error("Supabase URL is invalid.");
+  }
+  if (parsedUrl.protocol !== "https:" || parsedUrl.hostname !== "slgkzhchczgvfhryejqu.supabase.co") {
+    throw new Error("Supabase project URL is restricted to the authorized MBM project.");
+  }
+  const targetDir = app.getPath("userData");
+  if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
+  const credPath = getSyncCredentialsPath();
+  const tmpPath = `${credPath}.tmp-${process.pid}`;
+  const cipher = safeStorage.encryptString(JSON.stringify(clean));
+  fs.writeFileSync(tmpPath, cipher, { mode: 0o600 });
+  fs.renameSync(tmpPath, credPath);
+  return { username: clean.MBM_SYNC_USERNAME };
+}
+
+// Load production runtime env exclusively from DPAPI storage (P2.6).
+// Legacy resources/env/production.env bundling is permanently removed (G-06).
 function loadProductionEnv() {
   if (!app.isPackaged) return {};
-  const envPath = path.join(process.resourcesPath, "env", "production.env");
-  const envVars = {};
-  try {
-    if (fs.existsSync(envPath)) {
-      const content = fs.readFileSync(envPath, "utf-8");
-      for (const line of content.split("\n")) {
-        const trimmed = line.trim();
-        if (!trimmed || trimmed.startsWith("#")) continue;
-        const eqIdx = trimmed.indexOf("=");
-        if (eqIdx > 0) {
-          envVars[trimmed.slice(0, eqIdx)] = trimmed.slice(eqIdx + 1);
-        }
-      }
+  return readSyncCredentials();
+}
+
+function findPrismaEngineBinary(rootDir) {
+  if (!fs.existsSync(rootDir)) return false;
+  const entries = fs.readdirSync(rootDir, { withFileTypes: true });
+  for (const entry of entries) {
+    const full = path.join(rootDir, entry.name);
+    if (entry.isDirectory()) {
+      if (findPrismaEngineBinary(full)) return true;
+    } else if (/query_engine.*\.node$/i.test(entry.name)) {
+      return true;
     }
-  } catch (e) {
-    console.error("Failed to load production env:", e);
   }
-  return envVars;
+  return false;
 }
 
 let mainWindow;
@@ -288,11 +356,11 @@ async function createWindow() {
 
       const productionEnvVars = loadProductionEnv();
 
-      // FULL66: per-boot machine credential for the consistent-backup endpoint.
-      // Generated fresh each launch, passed only to our own child via env,
-      // never persisted and never logged. MBM_BACKUP_DIR fixes the only
-      // directory the server may write backups to.
-      backupBootToken = require("crypto").randomBytes(32).toString("hex");
+      // FULL66 & P2.6: per-boot machine credentials passed ONLY to child via env,
+      // never persisted to disk and never logged.
+      backupBootToken = crypto.randomBytes(32).toString("hex");
+      const setupBootToken = crypto.randomBytes(32).toString("hex");
+      global.__mbmSetupBootToken = setupBootToken;
       const backupDirForServer = path.join(app.getPath('documents'), 'MBM-Backups');
 
       const env = {
@@ -300,6 +368,7 @@ async function createWindow() {
         ...productionEnvVars,
         MBM_BACKUP_BOOT_TOKEN: backupBootToken,
         MBM_BACKUP_DIR: backupDirForServer,
+        MBM_SETUP_BOOT_TOKEN: setupBootToken,
         PORT: serverPort.toString(),
         NODE_ENV: "production",
         DATABASE_URL: databaseUrl,
@@ -348,6 +417,7 @@ async function createWindow() {
       
     } catch (err) {
       console.error("Fatal error booting Next.js:", err);
+      await stopNextProcess();
       
       const logSnippet = nextjsLog ? nextjsLog.slice(-1500) : "No Next.js logs captured.";
       const response = dialog.showMessageBoxSync({
@@ -382,6 +452,7 @@ async function createWindow() {
                 title: 'Recovery Successful',
                 message: `Successfully restored database from ${latestBackup.name}. The application will now restart.`
               });
+              await stopNextProcess();
               app.relaunch();
               app.exit(0);
               return;
@@ -439,6 +510,7 @@ async function createWindow() {
             title: 'Factory Reset Successful',
             message: `Successfully reset the local database. The application will now restart.\nA backup was saved to:\n${preResetDir}`
           });
+          await stopNextProcess();
           app.relaunch();
           app.exit(0);
           return;
@@ -529,7 +601,7 @@ if (!gotTheLock) {
         const documentsPath = app.getPath('documents');
         const backupDir = path.join(documentsPath, 'MBM-Backups');
 
-        // Check Critical Runtime Files — P2.2: removed standalone/prisma/local.db
+        // Check Critical Runtime Files — P2.2: removed standalone/prisma/local.db; added Prisma .node engine check
         const criticalFiles = [
           path.join(__dirname, "preload.js"),
           path.join(process.resourcesPath, "standalone", "server.js")
@@ -540,6 +612,11 @@ if (!gotTheLock) {
             dialog.showErrorBox("Corrupted Installation", `A critical application file is missing:\n${file}\n\nPlease reinstall MBM Quarry ERP.`);
             app.exit(1);
           }
+        }
+        const prismaDir = path.join(process.resourcesPath, "standalone", "node_modules", ".prisma");
+        if (!findPrismaEngineBinary(prismaDir)) {
+          dialog.showErrorBox("Corrupted Installation", `Prisma database engine binary (.node) is missing under:\n${prismaDir}\n\nPlease reinstall MBM Quarry ERP.`);
+          app.exit(1);
         }
 
         // Check if we can write to userData
@@ -645,26 +722,121 @@ if (!gotTheLock) {
     }
   });
   
-  // Cleanup child process on exit — P2.2: graceful shutdown with timeout
+  // Cleanup child process cleanly on exit or relaunch (P2.2) — with Windows taskkill /T /F fallback
+  async function stopNextProcess() {
+    const proc = nextProcess;
+    if (!proc || proc.killed || proc.exitCode !== null) {
+      nextProcess = null;
+      return;
+    }
+    nextProcess = null;
+    await new Promise((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      proc.once("exit", finish);
+      try {
+        proc.kill("SIGTERM");
+      } catch {}
+      const timer = setTimeout(() => {
+        if (process.platform === "win32" && proc.pid) {
+          try {
+            const killer = spawn("taskkill", ["/pid", String(proc.pid), "/T", "/F"], {
+              windowsHide: true,
+            });
+            killer.once("exit", finish);
+            killer.once("error", finish);
+            return;
+          } catch {}
+        }
+        try {
+          proc.kill("SIGKILL");
+        } catch {}
+        finish();
+      }, 3000);
+    });
+  }
+
+  function isTrustedLocalSender(event) {
+    try {
+      const senderUrl = event?.senderFrame?.url || event?.sender?.getURL?.() || "";
+      const parsed = new URL(senderUrl);
+      const activePort = String(serverPort || process.env.ELECTRON_DEV_PORT || "3005");
+      return (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1") && parsed.port === activePort;
+    } catch {
+      return false;
+    }
+  }
+
+  ipcMain.handle("get-setup-boot-token", async (event) => {
+    if (!isTrustedLocalSender(event)) return { ok: false, token: null };
+    try {
+      const senderUrl = event?.senderFrame?.url || event?.sender?.getURL?.() || "";
+      if (new URL(senderUrl).pathname !== "/setup") {
+        return { ok: false, token: null };
+      }
+      return { ok: true, token: global.__mbmSetupBootToken || null };
+    } catch {
+      return { ok: false, token: null };
+    }
+  });
+
+  ipcMain.handle("get-sync-credential-status", async (event) => {
+    if (!isTrustedLocalSender(event)) {
+      return { configured: false, encryptionAvailable: false, usernameHint: null };
+    }
+    const creds = readSyncCredentials();
+    const user = creds.MBM_SYNC_USERNAME || "";
+    const hint = user ? `${user.slice(0, 3)}***${user.includes("@") ? user.slice(user.indexOf("@")) : ""}` : null;
+    return {
+      configured: Boolean(creds.MBM_SYNC_USERNAME && creds.MBM_SYNC_PASSWORD && creds.MBM_SYNC_USER_ID),
+      encryptionAvailable: safeStorage.isEncryptionAvailable(),
+      usernameHint: hint,
+    };
+  });
+
+  ipcMain.handle("save-sync-credentials", async (event, payload) => {
+    if (!isTrustedLocalSender(event)) {
+      return { success: false, message: "Untrusted caller origin." };
+    }
+    try {
+      const activePort = String(serverPort || process.env.ELECTRON_DEV_PORT || "3005");
+      const authRes = await fetch(`http://127.0.0.1:${activePort}/api/sync/authorize-dpapi`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          bootToken: payload?.bootToken ?? null,
+          sessionToken: payload?.sessionToken ?? null,
+        }),
+      });
+      const authJson = await authRes.json().catch(() => ({}));
+      if (!authRes.ok || !authJson?.authorized) {
+        return { success: false, message: authJson?.message || "Authorization refused." };
+      }
+      writeSyncCredentials(payload?.credentials || {});
+      return { success: true, relaunchRequired: true };
+    } catch (err) {
+      return { success: false, message: err?.message || "Failed to encrypt sync credentials." };
+    }
+  });
+
+  ipcMain.handle("relaunch-app", async (event) => {
+    if (!isTrustedLocalSender(event)) return { success: false };
+    await stopNextProcess();
+    app.relaunch();
+    app.exit(0);
+    return { success: true };
+  });
+
   app.on("will-quit", (e) => {
-    if (nextProcess && !nextProcess.killed) {
+    if (nextProcess && !nextProcess.killed && nextProcess.exitCode === null) {
       e.preventDefault();
       console.log("Stopping Next.js child process gracefully...");
-      nextProcess.kill("SIGTERM");
-      const killTimer = setTimeout(() => {
-        try {
-          if (nextProcess && !nextProcess.killed) {
-            console.log("Force-killing Next.js child process...");
-            nextProcess.kill("SIGKILL");
-          }
-        } catch (err) {}
-        app.exit(0);
-      }, 5000);
-      nextProcess.once("exit", () => {
-        clearTimeout(killTimer);
-        console.log("Next.js child process exited cleanly.");
-        app.exit(0);
-      });
+      stopNextProcess().finally(() => app.exit(0));
     }
   });
 }

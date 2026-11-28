@@ -78,6 +78,10 @@
     "paidTotal": "paid_total",
     "remainingCredit": "remaining_credit",
     "remarks": "remarks",
+    "voidedAt": "voided_at",
+    "voidReason": "void_reason",
+    "voidChangeRequestId": "void_change_request_id",
+    "archivedAt": "archived_at",
     "createdAt": "created_at",
     "updatedAt": "updated_at",
     "vehicle": "vehicle",
@@ -94,6 +98,8 @@
     "entityId": "entity_id",
     "schemaVersion": "schema_version",
     "payload": "payload",
+    "actorUserId": "actor_user_id",
+    "actorName": "actor_name",
     "createdAt": "created_at"
   },
   "LedgerEntry": {
@@ -188,6 +194,8 @@
     "bankPaid": "bank_paid",
     "gPayPaid": "gpay_paid",
     "totalAmount": "total_amount",
+    "advanceAmount": "advance_amount",
+    "refundAmount": "refund_amount",
     "remarks": "remarks",
     "sourceEventId": "source_event_id",
     "createdAt": "created_at",
@@ -270,6 +278,8 @@
     "entityId": "entity_id",
     "action": "action",
     "payload": "payload",
+    "actorUserId": "actor_user_id",
+    "actorName": "actor_name",
     "createdAt": "created_at"
   },
   "Role": {
@@ -384,6 +394,8 @@
     "enableFleetMaintenance": "enable_fleet_maintenance",
     "enableCustomerPortal": "enable_customer_portal",
     "enableCreditLocks": "enable_credit_locks",
+    "highValueApprovalThreshold": "high_value_approval_threshold",
+    "quarrySiteId": "quarry_site_id",
     "updatedAt": "updated_at"
   },
   "InventoryStock": {

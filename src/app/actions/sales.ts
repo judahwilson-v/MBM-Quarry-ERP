@@ -13,6 +13,8 @@ import { getOrCreateDayBook, recalculateDayBook } from "@/lib/domain/daybook";
 import { recalculatePartyLedger } from "@/lib/domain/ledger/party-ledger-service";
 import { txAdjustInventoryStock } from "@/lib/domain/inventory/service";
 import { verifyEditPassword, requireActor, isEnrollmentComplete } from "@/app/actions/auth";
+import { requireControlActor } from "@/lib/identity/control";
+import { getPartySummary } from "@/lib/domain/ledger/party-summary";
 import { validateWithSchema, SaleInputSchema, DeleteSaleSchema } from "@/lib/validators/schemas";
 import { sanitizeError } from "@/lib/utils/sanitize-error";
 
@@ -101,10 +103,239 @@ async function runTx<T>(txFn: (tx: Prisma.TransactionClient) => Promise<T>): Pro
 }
 
 
-export async function listSales() {
+export async function listSales(options?: { includeArchived?: boolean }) {
   const db = await getDb();
-  const rows = await db.outgoingSale.findMany({ orderBy: [{ createdAt: "desc" }] });
+  const rows = await db.outgoingSale.findMany({
+    where: options?.includeArchived ? {} : { archivedAt: null },
+    orderBy: [{ createdAt: "desc" }],
+  });
   return serialize(rows);
+}
+
+const ARCHIVE_AFTER_DAYS = 7;
+const PERMANENT_DELETE_AFTER_DAYS = 90; // 3 months max retention per R5-01
+
+/**
+ * R5-01 Weekly cleanup: archives settled ordinary sales older than 7 days
+ * off the main active screen without permanently deleting any record or
+ * touching unpaid credit, payments, advances, vehicles, or audit logs.
+ */
+export async function runWeeklySalesArchival(
+  sessionToken?: string | null,
+  asOfDate?: string | Date
+) {
+  try {
+    const actor = await requireActor(sessionToken);
+    const actorName = actor?.name ?? "system";
+    const now = asOfDate ? new Date(asOfDate) : new Date();
+    const cutoff = new Date(now.getTime() - ARCHIVE_AFTER_DAYS * 86_400_000);
+
+    const archived = await runTx(async (tx) => {
+      const candidates = await tx.outgoingSale.findMany({
+        where: {
+          archivedAt: null,
+          voidedAt: null,
+          remainingCredit: { lte: 0 },
+          saleDate: { lt: cutoff },
+        },
+        select: { id: true, partyName: true },
+      });
+      if (candidates.length === 0) return { count: 0, saleIds: [] as string[] };
+
+      const summaries = await getPartySummary(tx);
+      const unpaidPartyNames = new Set(
+        summaries.filter((s) => s.outstanding > 0).map((s) => s.partyName)
+      );
+      const pendingRequests = await tx.changeRequest.findMany({
+        where: { entityName: "OutgoingSale", status: "PENDING" },
+        select: { entityId: true },
+      });
+      const pendingSaleIds = new Set(pendingRequests.map((r) => r.entityId));
+
+      const eligibleIds = candidates
+        .filter((s) => !pendingSaleIds.has(s.id) && !unpaidPartyNames.has(s.partyName))
+        .map((s) => s.id);
+      if (eligibleIds.length === 0) return { count: 0, saleIds: [] as string[] };
+
+      const archivedAt = new Date();
+      await tx.outgoingSale.updateMany({
+        where: { id: { in: eligibleIds } },
+        data: { archivedAt },
+      });
+
+      await writeAuditEvent(tx, {
+        entityName: "SaleArchive",
+        entityId: "weekly",
+        action: "update",
+        role: actorName,
+        actorUserId: actor?.id ?? null,
+        actorName,
+        after: {
+          archivedCount: eligibleIds.length,
+          saleIds: eligibleIds,
+          cutoffIso: cutoff.toISOString(),
+        },
+      });
+      return { count: eligibleIds.length, saleIds: eligibleIds };
+    });
+
+    return { success: true as const, ...archived };
+  } catch (error) {
+    return { success: false as const, message: sanitizeError(error), count: 0, saleIds: [] as string[] };
+  }
+}
+
+/**
+ * R5-01 Archive inspection: returns archived sales and indicates which are
+ * eligible for owner-authorized permanent deletion (>= 3 months old, settled,
+ * no unpaid customer credit or pending change request).
+ */
+export async function listArchivedSales(
+  sessionToken?: string | null,
+  asOfDate?: string | Date
+) {
+  try {
+    await requireActor(sessionToken);
+    const db = await getDb();
+    const now = asOfDate ? new Date(asOfDate) : new Date();
+    const deleteCutoff = new Date(now.getTime() - PERMANENT_DELETE_AFTER_DAYS * 86_400_000);
+
+    const [archivedRows, summaries, pendingReqs] = await Promise.all([
+      db.outgoingSale.findMany({
+        where: { archivedAt: { not: null } },
+        orderBy: [{ saleDate: "desc" }],
+      }),
+      getPartySummary(db as any),
+      db.changeRequest.findMany({
+        where: { entityName: "OutgoingSale", status: "PENDING" },
+        select: { entityId: true },
+      }),
+    ]);
+
+    const unpaidPartyNames = new Set(
+      summaries.filter((s) => s.outstanding > 0).map((s) => s.partyName)
+    );
+    const pendingIds = new Set(pendingReqs.map((r) => r.entityId));
+
+    const records = archivedRows.map((row) => {
+      const reasons: string[] = [];
+      if (new Date(row.saleDate) >= deleteCutoff) reasons.push("Retained inside 3-month archive window");
+      if (row.remainingCredit > 0 || unpaidPartyNames.has(row.partyName)) reasons.push("Linked to unpaid customer credit");
+      if (pendingIds.has(row.id)) reasons.push("Pending change request");
+      if (row.voidedAt) reasons.push("Voided sale audit reference preserved");
+      return {
+        ...row,
+        eligibleForPermanentDelete: reasons.length === 0,
+        ineligibleReason: reasons.join("; ") || null,
+      };
+    });
+
+    return { success: true as const, records: serialize(records) };
+  } catch (error) {
+    return { success: false as const, message: sanitizeError(error), records: [] };
+  }
+}
+
+/**
+ * R5-01 / R5-07 Owner-authorized permanent deletion of eligible >= 3-month
+ * archived ordinary sales. Refuses unconfirmed calls, refuses anything under
+ * 3 months or linked to unpaid credit, and preserves Vehicle, Party,
+ * PartyLedger, FinancialEvent, and AuditLog records intact.
+ */
+export async function deleteEligibleArchivedSales(
+  saleIds: string[],
+  confirmed: boolean,
+  sessionToken?: string | null,
+  asOfDate?: string | Date
+) {
+  try {
+    const actor = await requireControlActor(sessionToken);
+    const actorName = actor?.name ?? "system";
+    if (!Array.isArray(saleIds) || saleIds.length === 0) {
+      throw new Error("Select at least one archived sale to inspect or delete.");
+    }
+
+    const now = asOfDate ? new Date(asOfDate) : new Date();
+    const deleteCutoff = new Date(now.getTime() - PERMANENT_DELETE_AFTER_DAYS * 86_400_000);
+
+    return await runTx(async (tx) => {
+      const rows = await tx.outgoingSale.findMany({
+        where: { id: { in: saleIds }, archivedAt: { not: null } },
+      });
+      if (rows.length === 0) {
+        throw new Error("No matching archived sales found.");
+      }
+
+      const summaries = await getPartySummary(tx);
+      const unpaidParties = new Set(
+        summaries.filter((s) => s.outstanding > 0).map((s) => s.partyName)
+      );
+      const pendingReqs = await tx.changeRequest.findMany({
+        where: { entityName: "OutgoingSale", status: "PENDING", entityId: { in: saleIds } },
+        select: { entityId: true },
+      });
+      const pendingIds = new Set(pendingReqs.map((r) => r.entityId));
+
+      for (const row of rows) {
+        if (new Date(row.saleDate) >= deleteCutoff) {
+          throw new Error(`Sale ${row.id} is inside the 3-month retention window and cannot be deleted.`);
+        }
+        if (row.remainingCredit > 0 || unpaidParties.has(row.partyName)) {
+          throw new Error(`Sale ${row.id} (${row.partyName}) is linked to unpaid customer credit and must remain protected.`);
+        }
+        if (pendingIds.has(row.id)) {
+          throw new Error(`Sale ${row.id} has a pending change request.`);
+        }
+        if (row.voidedAt) {
+          throw new Error(`Voided sale ${row.id} must retain its transaction and audit history.`);
+        }
+      }
+
+      const preview = rows.map((r) => ({
+        id: r.id,
+        saleDate: r.saleDate.toISOString(),
+        partyName: r.partyName,
+        vehicleNumber: r.vehicleNumber,
+        materialName: r.materialName,
+        finalAmount: r.finalAmount,
+      }));
+
+      if (!confirmed) {
+        return {
+          success: false as const,
+          confirmationRequired: true as const,
+          message: `Confirmation required: ${rows.length} archived ordinary sale(s) eligible; vehicles, credit ledgers, payments, and audit logs will be preserved.`,
+          preview,
+        };
+      }
+
+      await tx.outgoingSale.deleteMany({
+        where: { id: { in: rows.map((r) => r.id) } },
+      });
+
+      // Audit with action="update" on SaleArchive so FinancialEvent/PartyLedger/Vehicle/AuditLog remain intact
+      await writeAuditEvent(tx, {
+        entityName: "SaleArchive",
+        entityId: `purge-${Date.now()}`,
+        action: "update",
+        role: actorName,
+        actorUserId: actor?.id ?? null,
+        actorName,
+        before: { preview },
+        after: { deletedArchivedSaleIds: rows.map((r) => r.id), preserved: ["Vehicle", "Party", "PartyLedger", "FinancialEvent", "AuditLog"] },
+        reason: "R5-01 owner-authorized permanent deletion of >= 3-month archived settled ordinary sales.",
+      });
+
+      return {
+        success: true as const,
+        confirmationRequired: false as const,
+        deletedCount: rows.length,
+        preview,
+      };
+    });
+  } catch (error) {
+    return { success: false as const, message: sanitizeError(error) };
+  }
 }
 
 
@@ -163,6 +394,37 @@ export async function checkDuplicateSaleBookNumber(bookNo: number, pageNo: numbe
 }
 
 
+
+function buildSaleFinancialPayload(sale: any, extra?: Record<string, unknown>) {
+  return {
+    ...(extra ?? {}),
+    saleId: sale.id,
+    bookNumber: sale.bookNumber,
+    pageNumber: sale.pageNumber,
+    saleDate: sale.saleDate.toISOString(),
+    vehicleId: sale.vehicleId,
+    partyId: sale.partyId,
+    materialId: sale.materialId,
+    vehicleNumber: sale.vehicleNumber,
+    partyName: sale.partyName,
+    materialName: sale.materialName,
+    qty: sale.qty,
+    originalQty: sale.originalQty ?? sale.qty,
+    quantityReason: sale.quantityReason,
+    ratePerCft: sale.ratePerCft,
+    amount: sale.amount,
+    discountType: sale.discountType as "percentage" | "fixed",
+    discountValue: sale.discountValue,
+    finalAmount: sale.finalAmount,
+    cashPaid: sale.cashPaid,
+    bankPaid: sale.bankPaid,
+    gPayPaid: sale.gPayPaid,
+    paidTotal: sale.paidTotal,
+    remainingCredit: calculateRemainingCredit(sale.finalAmount, sale.paidTotal),
+    tripDelta: sale.tripDelta,
+    remarks: sale.remarks,
+  };
+}
 
 export async function saveSale(input: SaleInput, pin?: string, sessionToken?: string) {
   try {
@@ -255,6 +517,36 @@ export async function saveSale(input: SaleInput, pin?: string, sessionToken?: st
           if (vehicle?.id) {
             await incrementVehicleTrips(tx, vehicle.id, engine.tripDelta);
           }
+          const chainEvents = await tx.financialEvent.findMany({
+            where: { entityType: "Sale", entityId: sale.id },
+            orderBy: { createdAt: "asc" },
+            select: { eventId: true, payload: true },
+          });
+          const supersededIds = new Set<string>(
+            chainEvents
+              .map((e) => (e.payload as Record<string, unknown> | null)?.supersedesEventId)
+              .filter((x): x is string => typeof x === "string")
+          );
+          const heads = chainEvents.filter((e) => !supersededIds.has(e.eventId));
+          const supersedesEventId = heads.length === 1 ? heads[0].eventId : undefined;
+          await emitFinancialEvent(tx, {
+            correlationId: sale.id,
+            eventType: "SALE_CREATED",
+            entityType: "Sale",
+            entityId: sale.id,
+            actorUserId: actor?.id,
+            actorName,
+            payload: buildSaleFinancialPayload(
+              sale,
+              supersedesEventId ? { supersedesEventId } : undefined
+            ),
+          });
+          const dayBook = await getOrCreateDayBook(tx, sale.saleDate.toISOString());
+          await recalculateDayBook(tx, dayBook);
+          if (existing.saleDate.getTime() !== sale.saleDate.getTime()) {
+            const oldBook = await getOrCreateDayBook(tx, existing.saleDate.toISOString());
+            await recalculateDayBook(tx, oldBook);
+          }
           if (sale.partyId) await recalculatePartyLedger(tx, sale.partyId);
           if (existing.partyId && existing.partyId !== sale.partyId) await recalculatePartyLedger(tx, existing.partyId);
           await writeAuditEvent(tx, {
@@ -323,33 +615,9 @@ export async function saveSale(input: SaleInput, pin?: string, sessionToken?: st
           eventType: "SALE_CREATED",
           entityType: "Sale",
           entityId: sale.id,
-          payload: {
-            saleId: sale.id,
-            bookNumber: sale.bookNumber,
-            pageNumber: sale.pageNumber,
-            saleDate: sale.saleDate.toISOString(),
-            vehicleId: sale.vehicleId,
-            partyId: sale.partyId,
-            materialId: sale.materialId,
-            vehicleNumber: sale.vehicleNumber,
-            partyName: sale.partyName,
-            materialName: sale.materialName,
-            qty: sale.qty,
-            originalQty: sale.originalQty ?? sale.qty,
-            quantityReason: sale.quantityReason,
-            ratePerCft: sale.ratePerCft,
-            amount: sale.amount,
-            discountType: sale.discountType as "percentage" | "fixed",
-            discountValue: sale.discountValue,
-            finalAmount: sale.finalAmount,
-            cashPaid: sale.cashPaid,
-            bankPaid: sale.bankPaid,
-            gPayPaid: sale.gPayPaid,
-            paidTotal: sale.paidTotal,
-            remainingCredit: calculateRemainingCredit(sale.finalAmount, sale.paidTotal),
-            tripDelta: sale.tripDelta,
-            remarks: sale.remarks,
-          },
+          actorUserId: actor?.id,
+          actorName,
+          payload: buildSaleFinancialPayload(sale),
         });
         if (vehicle?.id) {
           await incrementVehicleTrips(tx, vehicle.id, engine.tripDelta);

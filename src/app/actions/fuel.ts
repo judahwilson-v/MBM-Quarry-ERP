@@ -8,6 +8,10 @@ import { triggerAutoSync } from "@/lib/sync/auto-sync";
 import { writeAuditEvent } from "@/lib/domain";
 import { emitFinancialEvent } from "@/lib/domain/financial-events";
 import { projectDayBookExpense, recalculateDayBook, getOrCreateDayBook } from "@/lib/domain/daybook";
+import {
+  appendSupersedingExpenseEvent,
+  cleanupExpenseFinancialHistory,
+} from "@/lib/domain/daybook/expense-history";
 import { verifyEditPassword, requireActor } from "@/app/actions/auth";
 import { sanitizeError } from "@/lib/utils/sanitize-error";
 
@@ -101,41 +105,60 @@ export async function saveFuelPurchase(input: any, pin?: string, sessionToken?: 
     if (input.id) {
       const before = await tx.fuelPurchase.findUnique({ where: { id: input.id } });
       row = await tx.fuelPurchase.update({ where: { id: input.id }, data });
-      await writeAuditEvent(tx, { entityName: "FuelPurchase", entityId: row.id, action: "update", role: actorName, before, after: row });
-      
+      await writeAuditEvent(tx, {
+        entityName: "FuelPurchase",
+        entityId: row.id,
+        action: "update",
+        role: actorName,
+        actorUserId: actor?.id ?? null,
+        actorName,
+        before,
+        after: row,
+      });
+
       const expense = await tx.expense.findUnique({ where: { sourceEventId: before!.sourceEventId } });
       if (expense) {
-        await tx.expense.update({
+        const updatedExpense = await tx.expense.update({
           where: { id: expense.id },
           data: {
             expenseDate: date,
             amount: paidAmount > 0 ? paidAmount : amount,
             vehicleId: input.vehicleId || null,
             vehicleNumber: input.vehicleNumber || null,
-          }
+          },
         });
-        
-        const financialEvent = await tx.financialEvent.findFirst({ where: { entityId: expense.id } });
-        if (financialEvent) {
-          const previousProjection = await tx.dayBookExpenseEntry.findUnique({ where: { sourceEventId: financialEvent.eventId } });
-          const dayBook = await getOrCreateDayBook(tx, input.date || date.toISOString());
-          const newPayload = { ...financialEvent.payload as any, amount: paidAmount > 0 ? paidAmount : amount, expenseDate: date.toISOString() };
-          const updatedEvent = await tx.financialEvent.update({ where: { id: financialEvent.id }, data: { payload: newPayload } });
-          const projected = projectDayBookExpense(updatedEvent, dayBook.id);
-          await tx.dayBookExpenseEntry.upsert({ where: { sourceEventId: projected.sourceEventId }, update: projected, create: projected });
-          await recalculateDayBook(tx, dayBook);
-          if (previousProjection && previousProjection.dayBookId !== dayBook.id) {
-            const previousBook = await tx.dayBook.findUnique({ where: { id: previousProjection.dayBookId } });
-            if (previousBook) await recalculateDayBook(tx, previousBook);
-          }
-        }
+
+        await appendSupersedingExpenseEvent(tx, {
+          entityId: expense.id,
+          dayBookDate: input.date || date.toISOString(),
+          payload: {
+            expenseDate: date.toISOString(),
+            expenseType: updatedExpense.expenseType,
+            amount: updatedExpense.amount,
+            paymentMode: updatedExpense.paymentMode,
+            vehicleId: updatedExpense.vehicleId,
+            vehicleNumber: updatedExpense.vehicleNumber,
+            description: updatedExpense.description,
+          },
+          actorUserId: actor?.id ?? null,
+          actorName,
+        });
       }
     } else {
       const eventId = crypto.randomUUID();
       row = await tx.fuelPurchase.create({
         data: { ...data, sourceEventId: eventId }
       });
-      await writeAuditEvent(tx, { entityName: "FuelPurchase", entityId: row.id, action: "create", role: actorName, before: null, after: row });
+      await writeAuditEvent(tx, {
+        entityName: "FuelPurchase",
+        entityId: row.id,
+        action: "create",
+        role: actorName,
+        actorUserId: actor?.id ?? null,
+        actorName,
+        before: null,
+        after: row,
+      });
 
       // Automatically push to Expense
       const expenseAmount = paidAmount > 0 ? paidAmount : amount;
@@ -157,6 +180,8 @@ export async function saveFuelPurchase(input: any, pin?: string, sessionToken?: 
         eventType: "EXPENSE_CREATED",
         entityType: "Expense",
         entityId: expenseRow.id,
+        actorUserId: actor?.id ?? null,
+        actorName,
         payload: { ...expenseRow, expenseDate: date.toISOString() }
       });
 
@@ -192,25 +217,26 @@ export async function deleteFuelPurchase(id: string, pin?: string, sessionToken?
       
       const expense = await tx.expense.findUnique({ where: { sourceEventId: row.sourceEventId } });
       if (expense) {
-        const financialEvent = await tx.financialEvent.findFirst({ where: { entityId: expense.id } });
-        const projections = financialEvent ? await tx.dayBookExpenseEntry.findMany({ where: { sourceEventId: financialEvent.eventId } }) : [];
-        if (financialEvent) {
-          await tx.financialEvent.delete({ where: { id: financialEvent.id } });
-          await tx.dayBookExpenseEntry.deleteMany({ where: { sourceEventId: financialEvent.eventId } });
-        }
-        await tx.expense.delete({ where: { id: expense.id } });
-        const affectedBooks = await tx.dayBook.findMany({
-          where: { id: { in: [...new Set(projections.map((entry) => entry.dayBookId))] } },
+        await cleanupExpenseFinancialHistory(tx, {
+          expenseId: expense.id,
+          candidateSourceIds: [expense.sourceEventId, row.sourceEventId],
         });
-        for (const dayBook of affectedBooks) await recalculateDayBook(tx, dayBook);
+        await tx.expense.delete({ where: { id: expense.id } });
       }
       
       await tx.fuelPurchase.delete({ where: { id } });
-      try {
-        await writeAuditEvent(tx, { entityName: "FuelPurchase", entityId: id, action: "delete", role: actorName, before: row, after: null });
-      } catch {
-        console.warn(`[Audit Log Warning] Failed to write audit event for FuelPurchase deletion (ID: ${id})`);
-      }
+      // 9bu F-4: fail-closed audit — if the audit event cannot be written,
+      // the transaction rolls back and nothing is deleted.
+      await writeAuditEvent(tx, {
+        entityName: "FuelPurchase",
+        entityId: id,
+        action: "delete",
+        role: actorName,
+        actorUserId: actor?.id ?? null,
+        actorName,
+        before: row,
+        after: null,
+      });
       return row;
     }));
   } catch (error) {

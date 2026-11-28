@@ -53,22 +53,28 @@ async function saleInput() {
 
 describe("migration registration", () => {
   it("registers 006_worker_identity with the three local identity tables", async () => {
-    // FULL56 added 007_change_requests and FULL57 added
-    // 008_change_request_fingerprint after this suite was written; the
-    // identity migration keeps its position and content, now at index 5 of 8.
-    expect(ALL_MIGRATIONS.length).toBe(8);
+    // FULL56 added 007_change_requests, FULL57 added 008_change_request_fingerprint,
+    // and Phase 3 added 009_sale_void_and_actor_audit; 006 keeps position [5].
+    expect(ALL_MIGRATIONS.length).toBe(9);
     const m = ALL_MIGRATIONS[5];
     expect(m.id).toBe("006_worker_identity");
     expect(m.version).toBe(6);
-    const last = ALL_MIGRATIONS[7];
-    expect(last.id).toBe("008_change_request_fingerprint");
-    expect(last.version).toBe(8);
+    const eight = ALL_MIGRATIONS[7];
+    expect(eight.id).toBe("008_change_request_fingerprint");
+    expect(eight.version).toBe(8);
     // 008 is idempotent like 003: it introspects PRAGMA table_info first, so
     // stub the query (column absent) to see the ALTER it would emit.
-    const lastSql = (await last.up({ $queryRawUnsafe: async () => [] } as any)).join("\n");
-    expect(lastSql).toContain("record_fingerprint");
-    const skipSql = await last.up({ $queryRawUnsafe: async () => [{ name: "record_fingerprint" }] } as any);
-    expect(skipSql).toEqual([]);
+    const eightSql = (await eight.up({ $queryRawUnsafe: async () => [] } as any)).join("\n");
+    expect(eightSql).toContain("record_fingerprint");
+    const skipEightSql = await eight.up({ $queryRawUnsafe: async () => [{ name: "record_fingerprint" }] } as any);
+    expect(skipEightSql).toEqual([]);
+    const nine = ALL_MIGRATIONS[8];
+    expect(nine.id).toBe("009_sale_void_and_actor_audit");
+    expect(nine.version).toBe(9);
+    const nineSql = (await nine.up({ $queryRawUnsafe: async () => [] } as any)).join("\n");
+    expect(nineSql).toContain("voided_at");
+    expect(nineSql).toContain("quarry_site_id");
+    expect(nineSql).toContain("advance_amount");
     const seven = ALL_MIGRATIONS[6];
     expect(seven.id).toBe("007_change_requests");
     expect(seven.version).toBe(7);

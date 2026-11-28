@@ -1,6 +1,6 @@
 -- ==========================================================================
 -- AUTO-GENERATED from prisma/schema.prisma — DO NOT EDIT MANUALLY
--- Generated at: 2026-08-28T18:02:06.929Z
+-- Generated at: 2026-11-28T10:05:16.466Z
 -- ==========================================================================
 
 -- --------------------------------------------------------------------------
@@ -72,6 +72,10 @@ CREATE TABLE IF NOT EXISTS "outgoing_sales" (
   "paid_total" DOUBLE PRECISION DEFAULT 0 NOT NULL,
   "remaining_credit" DOUBLE PRECISION DEFAULT 0 NOT NULL,
   "remarks" TEXT,
+  "voided_at" TIMESTAMPTZ,
+  "void_reason" TEXT,
+  "void_change_request_id" TEXT,
+  "archived_at" TIMESTAMPTZ,
   "created_at" TIMESTAMPTZ DEFAULT now() NOT NULL,
   "updated_at" TIMESTAMPTZ DEFAULT now() NOT NULL,
   FOREIGN KEY ("vehicle_id") REFERENCES "vehicles"("id") ON DELETE SET NULL,
@@ -88,6 +92,8 @@ CREATE TABLE IF NOT EXISTS "financial_events" (
   "entity_id" TEXT NOT NULL,
   "schema_version" INTEGER DEFAULT 1 NOT NULL,
   "payload" JSONB NOT NULL,
+  "actor_user_id" TEXT,
+  "actor_name" TEXT,
   "created_at" TIMESTAMPTZ DEFAULT now() NOT NULL
 );
 
@@ -187,6 +193,8 @@ CREATE TABLE IF NOT EXISTS "party_collections" (
   "bank_paid" DOUBLE PRECISION DEFAULT 0 NOT NULL,
   "gpay_paid" DOUBLE PRECISION DEFAULT 0 NOT NULL,
   "total_amount" DOUBLE PRECISION NOT NULL,
+  "advance_amount" DOUBLE PRECISION DEFAULT 0 NOT NULL,
+  "refund_amount" DOUBLE PRECISION DEFAULT 0 NOT NULL,
   "remarks" TEXT,
   "source_event_id" TEXT NOT NULL UNIQUE,
   "created_at" TIMESTAMPTZ DEFAULT now() NOT NULL,
@@ -276,6 +284,8 @@ CREATE TABLE IF NOT EXISTS "audit_logs" (
   "entity_id" TEXT NOT NULL,
   "action" TEXT NOT NULL,
   "payload" TEXT,
+  "actor_user_id" TEXT,
+  "actor_name" TEXT,
   "created_at" TIMESTAMPTZ DEFAULT now() NOT NULL
 );
 
@@ -391,6 +401,8 @@ CREATE TABLE IF NOT EXISTS "global_settings" (
   "enable_fleet_maintenance" BOOLEAN DEFAULT false NOT NULL,
   "enable_customer_portal" BOOLEAN DEFAULT false NOT NULL,
   "enable_credit_locks" BOOLEAN DEFAULT false NOT NULL,
+  "high_value_approval_threshold" DOUBLE PRECISION,
+  "quarry_site_id" TEXT DEFAULT 'palakkad-main',
   "updated_at" TIMESTAMPTZ DEFAULT now() NOT NULL
 );
 
@@ -487,10 +499,13 @@ CREATE INDEX IF NOT EXISTS "idx_outgoing_sales_party_id" ON "outgoing_sales" ("p
 CREATE INDEX IF NOT EXISTS "idx_outgoing_sales_material_id" ON "outgoing_sales" ("material_id");
 CREATE INDEX IF NOT EXISTS "idx_outgoing_sales_party_name" ON "outgoing_sales" ("party_name");
 CREATE INDEX IF NOT EXISTS "idx_outgoing_sales_material_name" ON "outgoing_sales" ("material_name");
+CREATE INDEX IF NOT EXISTS "idx_outgoing_sales_void_change_request_id" ON "outgoing_sales" ("void_change_request_id");
 CREATE INDEX IF NOT EXISTS "idx_outgoing_sales_updated_at" ON "outgoing_sales" ("updated_at");
 CREATE INDEX IF NOT EXISTS "idx_financial_events_event_id" ON "financial_events" ("event_id");
 CREATE INDEX IF NOT EXISTS "idx_financial_events_correlation_id" ON "financial_events" ("correlation_id");
 CREATE INDEX IF NOT EXISTS "idx_financial_events_entity_id" ON "financial_events" ("entity_id");
+CREATE INDEX IF NOT EXISTS "idx_financial_events_actor_user_id" ON "financial_events" ("actor_user_id");
+CREATE INDEX IF NOT EXISTS "idx_financial_events_actor_name" ON "financial_events" ("actor_name");
 CREATE INDEX IF NOT EXISTS "idx_ledger_entries_financial_event_id" ON "ledger_entries" ("financial_event_id");
 CREATE INDEX IF NOT EXISTS "idx_ledger_entries_correlation_id" ON "ledger_entries" ("correlation_id");
 CREATE INDEX IF NOT EXISTS "idx_ledger_entries_entity_id" ON "ledger_entries" ("entity_id");
@@ -538,6 +553,8 @@ CREATE INDEX IF NOT EXISTS "idx_day_book_entries_entry_date" ON "day_book_entrie
 CREATE INDEX IF NOT EXISTS "idx_day_book_entries_updated_at" ON "day_book_entries" ("updated_at");
 CREATE INDEX IF NOT EXISTS "idx_audit_logs_entity_name" ON "audit_logs" ("entity_name");
 CREATE INDEX IF NOT EXISTS "idx_audit_logs_entity_id" ON "audit_logs" ("entity_id");
+CREATE INDEX IF NOT EXISTS "idx_audit_logs_actor_user_id" ON "audit_logs" ("actor_user_id");
+CREATE INDEX IF NOT EXISTS "idx_audit_logs_actor_name" ON "audit_logs" ("actor_name");
 CREATE INDEX IF NOT EXISTS "idx_roles_role_name" ON "roles" ("role_name");
 CREATE INDEX IF NOT EXISTS "idx_roles_updated_at" ON "roles" ("updated_at");
 CREATE INDEX IF NOT EXISTS "idx_other_credits_name" ON "other_credits" ("name");
@@ -564,6 +581,7 @@ CREATE INDEX IF NOT EXISTS "idx_sync_outbox_events_device_id" ON "sync_outbox_ev
 CREATE INDEX IF NOT EXISTS "idx_sync_outbox_events_entity_id" ON "sync_outbox_events" ("entity_id");
 CREATE INDEX IF NOT EXISTS "idx_sync_outbox_events_status" ON "sync_outbox_events" ("status");
 CREATE INDEX IF NOT EXISTS "idx_global_settings_quarry_name" ON "global_settings" ("quarry_name");
+CREATE INDEX IF NOT EXISTS "idx_global_settings_quarry_site_id" ON "global_settings" ("quarry_site_id");
 CREATE INDEX IF NOT EXISTS "idx_global_settings_updated_at" ON "global_settings" ("updated_at");
 CREATE INDEX IF NOT EXISTS "idx_inventory_stock_material_name" ON "inventory_stock" ("material_name");
 CREATE INDEX IF NOT EXISTS "idx_inventory_stock_last_updated" ON "inventory_stock" ("last_updated");
