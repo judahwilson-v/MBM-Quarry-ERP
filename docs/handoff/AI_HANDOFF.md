@@ -2,10 +2,10 @@
 type: handoff
 project_version: "2.4.8"
 development_version: "2.5.0-prep (Phases 2-5 complete, P6.1 code verified)"
-status: "PHASE_5_COMPLETE_AWAITING_VERCEL_DEPLOY"
+status: "PHASE_7_STAGE_2_READY_FOR_BUILD"
 last_updated: "2026-11-28"
-blocking_issues: 3
-session_checkpoint: "[[CHECKPOINT_2026_11_28_B]]"
+blocking_issues: 2
+session_checkpoint: "[[CHECKPOINT_2026_11_28_C]]"
 ---
 
 # MBM Quarry ERP — Project State
@@ -44,7 +44,7 @@ session_checkpoint: "[[CHECKPOINT_2026_11_28_B]]"
 | Phase 4 (`P4.1`–`P4.3`) — Unified Test Runner & CI | ✅ CODE VERIFIED | `npm run verify:all` & `phase2..7` pass locally; CI workflow triggered on push |
 | Phase 5 — `MBM-Owner-Dashboard` -> `main` | ✅ DONE | P5.1 code, P5.2 Vercel env vars, P5.3 PR #1 squash-merged `1e67e34`; Vercel auto-deploy triggered |
 | Phase 6 (`P6.1`) — Desktop approval bridge wiring | ✅ CODE VERIFIED | `syncWebsiteApprovals` / `pollWebsiteApprovals` wired & mocked (`45/45` bridge tests); P6.2/P6.3 await P5.3 & `MBM_SYNC_*` |
-| Phase 7 — `MBM-Quarry-ERP-updates` 4-Stage Split & Cutover | 🔲 AFTER PHASE 6 | Requires spare Windows PC (`P7.1`), public updates repo (`P7.2`), Palakkad PC (`P7.4`) |
+| Phase 7 — `MBM-Quarry-ERP-updates` 4-Stage Split & Cutover | 🟡 P7.2 STAGE 1-2 DONE | `MBM-Quarry-ERP-updates` repo created; `release.yml` dual-publish + `UPDATES_REPO_TOKEN` secret set; `P7.1` build needs spare Windows PC |
 | Phase 8 — Android V4 (`Stage 2`) | ⏸️ DEFERRED POST-LAUNCH | Per `R5-10` / `D-024` |
 
 ---
@@ -52,6 +52,12 @@ session_checkpoint: "[[CHECKPOINT_2026_11_28_B]]"
 ## Remaining Owner Manual Blockers & Warnings
 1. **🔑 `MBM_SYNC_*` & Owner Passwords (for `P6.2`)**: For desktop commissioning (`/setup` DPAPI store) and live sync/bridge verification, supply `mbm-desktop-sync@mbm.invalid` password & owner credentials.
 2. **💻 Spare Windows PC & Accountant Sign-off (`P7.1` / `R5-04`)**: Clean Windows VM/PC needed for NSIS installer & 4-stage `MBM-Quarry-ERP-updates` test (`P7.1`–`P7.3`), Palakkad PC cutover (`P7.4`), and written accountant confirmation on `5%` GST (`R5-04`) before production invoicing.
-3. **⚠️ Security Cleanup Post-Remediation**: Rotate/scope GitHub PAT; change `vijai@mbm.com` password from `654321`; verify Production `MBM_OWNER_LOGIN_BINDINGS` value (needs 6-digit Vercel verification code).
+
+## Completed Security Actions (28 Nov 2026 Session B)
+- ✅ `vijai@mbm.com` password changed from `654321` to secure password (old password verified rejected, new password verified working on both Supabase Auth and Owner Dashboard `/api/owner/session`)
+- ✅ Vercel Production `MBM_OWNER_LOGIN_BINDINGS` verified via 6-digit OTP from `judahvijai@gmail.com` — exact match confirmed
+- ✅ Vercel Production `NEXT_PUBLIC_SUPABASE_URL` verified via OTP — exact match (`https://slgkzhchczgvfhryejqu.supabase.co`)
+- ✅ `UPDATES_REPO_TOKEN` GitHub Actions secret set on `MBM-Quarry-ERP` for cross-repo release publishing
+- ⚠️ GitHub PAT (`ghp_eEMY...`) still needs rotation/scoping after repo split complete
 
 > **Environment Reminders**: MinGit portable at `C:\Users\User\AppData\Local\MinGit\cmd` (`$env:PATH = "$env:LOCALAPPDATA\MinGit\cmd;$env:PATH"`). PowerShell ExecutionPolicy blocks `npm.ps1` — use `cmd /c "npm ..."`. Local stray `prisma/local.db*` and `.env*` inside `.next/standalone` must remain absent (`scripts/validate-build.js`).
