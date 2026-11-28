@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import { Printer, Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { cn, formatCurrency } from "@/lib/utils";
+import { cn, formatCurrency, formatDate } from "@/lib/utils";
 import * as XLSX from "xlsx";
 import { format } from "date-fns";
 import { handlePrint } from "@/lib/utils/print";
@@ -22,9 +22,51 @@ function Section({ title, children }: { title: string; children: React.ReactNode
   );
 }
 
+// ---------------------------------------------------------------------------
+// Reusable table component for print-view structured data
+// ---------------------------------------------------------------------------
+function DataTable({
+  headers,
+  rows,
+  emptyMessage = "No data available.",
+}: {
+  headers: string[];
+  rows: (string | number)[][];
+  emptyMessage?: string;
+}) {
+  if (rows.length === 0) {
+    return <p className="text-sm text-muted-foreground italic">{emptyMessage}</p>;
+  }
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-xs border-collapse">
+        <thead>
+          <tr className="border-b bg-muted/40">
+            {headers.map((h, i) => (
+              <th key={i} className="text-left px-2 py-1.5 font-semibold whitespace-nowrap">
+                {h}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row, ri) => (
+            <tr key={ri} className="border-b last:border-b-0">
+              {row.map((cell, ci) => (
+                <td key={ci} className="px-2 py-1 whitespace-nowrap">
+                  {cell}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 export function ReportPage({ data }: { data: ReportData }) {
   const [mode, setMode] = useState<"daily" | "monthly" | "print">("daily");
-  const printable = useMemo(() => JSON.stringify(data, null, 2), [data]);
 
   function exportToExcel() {
     const wb = XLSX.utils.book_new();
@@ -57,6 +99,82 @@ export function ReportPage({ data }: { data: ReportData }) {
 
     XLSX.writeFile(wb, `MBM_Quarry_Report_${format(new Date(), "yyyy-MM-dd")}.xlsx`);
   }
+
+  // -------------------------------------------------------------------------
+  // Print-view structured data builders
+  // -------------------------------------------------------------------------
+
+  const salesTableRows = useMemo(
+    () =>
+      data.daily.salesSummary.map((s) => [
+        formatDate(s.saleDate),
+        s.bookNumber != null ? `${s.bookNumber}/${s.pageNumber ?? ""}` : "-",
+        s.partyName || "Cash",
+        s.vehicleNumber,
+        s.materialName,
+        `${Number(s.qty ?? 0).toFixed(2)} CFT`,
+        formatCurrency(s.finalAmount),
+        formatCurrency(Number(s.cashPaid ?? 0) + Number(s.bankPaid ?? 0) + Number(s.gPayPaid ?? 0)),
+        formatCurrency(s.remainingCredit),
+      ]),
+    [data.daily.salesSummary]
+  );
+
+  const expenseTableRows = useMemo(
+    () =>
+      data.daily.expensesSummary.map((e) => [
+        e.expenseType,
+        formatCurrency(e.amount),
+        formatCurrency(e.cashPaid),
+        formatCurrency(e.bankPaid),
+        formatCurrency(e.gPayPaid),
+      ]),
+    [data.daily.expensesSummary]
+  );
+
+  const purchaseTableRows = useMemo(
+    () =>
+      data.daily.purchasesSummary.map((p) => [
+        formatDate(p.date),
+        `${Number(p.qty ?? 0).toFixed(2)} CFT`,
+        formatCurrency(p.amount),
+        formatCurrency(p.cashPaid),
+        formatCurrency(p.bankPaid),
+        formatCurrency(p.gPayPaid),
+      ]),
+    [data.daily.purchasesSummary]
+  );
+
+  const dayBookRows = useMemo(
+    () =>
+      data.daily.dayBookSummary.map((d) => [
+        formatDate(d.businessDate),
+        formatCurrency(d.openingCashBalance),
+        formatCurrency(d.openingBankBalance),
+        formatCurrency(d.cashSalesTotal),
+        formatCurrency(d.bankSalesTotal),
+        formatCurrency(d.gPaySalesTotal),
+        formatCurrency(d.expenseTotal),
+        formatCurrency(d.closingCashBalance),
+        formatCurrency(d.closingBankBalance),
+      ]),
+    [data.daily.dayBookSummary]
+  );
+
+  const partyOutstandingRows = useMemo(
+    () =>
+      data.print.partyStatements.map((p) => [
+        p.partyName,
+        formatCurrency(
+          p.sales.reduce((sum, s) => sum + Number(s.remainingCredit ?? 0), 0)
+        ),
+        formatCurrency(
+          p.collections.reduce((sum, c) => sum + Number(c.totalAmount ?? 0), 0)
+        ),
+        formatCurrency(p.outstanding),
+      ]),
+    [data.print.partyStatements]
+  );
 
   return (
     <div className={cn("space-y-5 p-4 lg:p-6", mode === "print" && "a4-print")}>
@@ -107,12 +225,66 @@ export function ReportPage({ data }: { data: ReportData }) {
           </Section>
         </div>
       ) : (
-        <div className="space-y-4">
-          <Section title="Daily Closing Report">
-            <pre className="whitespace-pre-wrap text-xs">{printable}</pre>
+        <div className="space-y-6">
+          {/* Daily Closing Report */}
+          <Section title="Daily Closing Report — Sales Summary">
+            <DataTable
+              headers={["Date", "Book/Page", "Party", "Vehicle", "Material", "Qty", "Amount", "Paid", "Credit"]}
+              rows={salesTableRows}
+            />
+            <div className="mt-3 pt-3 border-t text-xs space-y-1">
+              <p><strong>Cash:</strong> {formatCurrency(data.daily.cashBankGpaySummary.cash)} | <strong>Bank:</strong> {formatCurrency(data.daily.cashBankGpaySummary.bank)} | <strong>GPay:</strong> {formatCurrency(data.daily.cashBankGpaySummary.gpay)}</p>
+            </div>
           </Section>
-          <Section title="Party Statement">
-            <pre className="whitespace-pre-wrap text-xs">{printable}</pre>
+
+          <Section title="Expenses Summary">
+            <DataTable
+              headers={["Expense Type", "Amount", "Cash", "Bank", "GPay"]}
+              rows={expenseTableRows}
+            />
+          </Section>
+
+          <Section title="Boulder Purchases Summary">
+            <DataTable
+              headers={["Date", "Qty", "Amount", "Cash", "Bank", "GPay"]}
+              rows={purchaseTableRows}
+            />
+          </Section>
+
+          <Section title="Day Book — Opening / Closing Reconciliation">
+            <DataTable
+              headers={["Date", "Open Cash", "Open Bank", "Cash Sales", "Bank Sales", "GPay Sales", "Expenses", "Close Cash", "Close Bank"]}
+              rows={dayBookRows}
+            />
+          </Section>
+
+          {/* Party Statement / Outstanding Summary */}
+          <Section title="Party Statement — Outstanding Summary">
+            <DataTable
+              headers={["Party Name", "Total Credit (₹)", "Total Collected (₹)", "Outstanding (₹)"]}
+              rows={partyOutstandingRows}
+              emptyMessage="No party credit data."
+            />
+          </Section>
+
+          <Section title="Vehicle Utilization">
+            <DataTable
+              headers={["Vehicle Number", "Trips"]}
+              rows={data.monthly.vehicleUtilization.map((v) => [v.vehicleNumber, v.trips])}
+              emptyMessage="No vehicle data."
+            />
+          </Section>
+
+          <Section title="Monthly Sales by Material">
+            <DataTable
+              headers={["Material", "Qty (CFT)", "Amount (₹)"]}
+              rows={data.monthly.salesByMaterial.map((m) => [
+                m.materialName,
+                `${Number(m.qty ?? 0).toFixed(2)}`,
+                formatCurrency(m.amount),
+              ])}
+              emptyMessage="No material sales data."
+            />
           </Section>
         </div>
       )}

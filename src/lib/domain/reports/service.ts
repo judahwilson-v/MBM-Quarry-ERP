@@ -1,4 +1,5 @@
 import { getDb } from "@/lib/prisma";
+import type { Prisma } from "@prisma/client";
 
 function roundMoney(value: number) {
   return Math.round((value + Number.EPSILON) * 100) / 100;
@@ -8,11 +9,22 @@ function dayKey(value: Date | string) {
   return new Date(value).toISOString().slice(0, 10);
 }
 
+/**
+ * P3.2: Snapshot-consistent report data.
+ * All 8 queries execute SEQUENTIALLY inside a single $transaction so they see
+ * a consistent WAL snapshot. Under connection_limit=1 (P2.3), this prevents
+ * the 17.50 vs 122.50 tear that Promise.all caused.
+ *
+ * CRITICAL: Every query inside the transaction uses `tx` exclusively and
+ * NEVER calls getDb() or getPrisma() — doing so with connection_limit=1
+ * deadlocks immediately (P1008).
+ */
 export async function getReportData() {
   const db = await getDb();
-  const [sales, boulders, dayBooks, collections, partyCredits, vehicles, parties, dayBookExpenses] =
-    await Promise.all([
-      db.outgoingSale.findMany({
+
+  const { sales, boulders, dayBooks, collections, partyCredits, vehicles, parties, dayBookExpenses } =
+    await db.$transaction(async (tx: Prisma.TransactionClient) => {
+      const sales = await tx.outgoingSale.findMany({
         orderBy: { createdAt: "desc" },
         select: {
           saleDate: true,
@@ -30,9 +42,14 @@ export async function getReportData() {
           remainingCredit: true,
           tripDelta: true,
         },
-      }),
-      db.incomingBoulder.findMany({ orderBy: [{ date: "desc" }, { createdAt: "desc" }], select: { date: true, qty: true, amount: true, cashPaid: true, bankPaid: true, gPayPaid: true, createdAt: true } }),
-      db.dayBook.findMany({
+      });
+
+      const boulders = await tx.incomingBoulder.findMany({
+        orderBy: [{ date: "desc" }, { createdAt: "desc" }],
+        select: { date: true, qty: true, amount: true, cashPaid: true, bankPaid: true, gPayPaid: true, createdAt: true },
+      });
+
+      const dayBooks = await tx.dayBook.findMany({
         orderBy: { businessDate: "desc" },
         select: {
           businessDate: true,
@@ -45,13 +62,37 @@ export async function getReportData() {
           closingCashBalance: true,
           closingBankBalance: true,
         },
-      }),
-      db.partyCollection.findMany({ orderBy: [{ collectionDate: "desc" }, { createdAt: "desc" }], select: { partyName: true, totalAmount: true, cashPaid: true, bankPaid: true, gPayPaid: true, collectionDate: true, createdAt: true } }),
-      db.partyCredit.findMany({ orderBy: { createdAt: "desc" }, select: { partyName: true, amount: true, createdAt: true } }),
-      db.vehicle.findMany({ orderBy: { vehicleNumber: "asc" }, select: { id: true, vehicleNumber: true, tripCount: true } }),
-      db.party.findMany({ orderBy: { partyName: "asc" }, select: { id: true, partyName: true } }),
-      db.expense.findMany({ orderBy: [{ expenseDate: "desc" }, { createdAt: "desc" }], select: { expenseType: true, amount: true, paymentMode: true, expenseDate: true, createdAt: true } }),
-    ]);
+      });
+
+      const collections = await tx.partyCollection.findMany({
+        orderBy: [{ collectionDate: "desc" }, { createdAt: "desc" }],
+        select: { partyName: true, totalAmount: true, cashPaid: true, bankPaid: true, gPayPaid: true, collectionDate: true, createdAt: true },
+      });
+
+      const partyCredits = await tx.partyCredit.findMany({
+        orderBy: { createdAt: "desc" },
+        select: { partyName: true, amount: true, createdAt: true },
+      });
+
+      const vehicles = await tx.vehicle.findMany({
+        orderBy: { vehicleNumber: "asc" },
+        select: { id: true, vehicleNumber: true, tripCount: true },
+      });
+
+      const parties = await tx.party.findMany({
+        orderBy: { partyName: "asc" },
+        select: { id: true, partyName: true },
+      });
+
+      const dayBookExpenses = await tx.expense.findMany({
+        orderBy: [{ expenseDate: "desc" }, { createdAt: "desc" }],
+        select: { expenseType: true, amount: true, paymentMode: true, expenseDate: true, createdAt: true },
+      });
+
+      return { sales, boulders, dayBooks, collections, partyCredits, vehicles, parties, dayBookExpenses };
+    }, { maxWait: 10000, timeout: 20000 });
+
+  // --- Aggregation logic (unchanged, runs outside transaction on snapshot data) ---
 
   const salesByMaterial = new Map<string, { materialName: string; qty: number; amount: number; finalAmount: number }>();
   const partySales = new Map<string, { partyName: string; count: number; amount: number }>();
