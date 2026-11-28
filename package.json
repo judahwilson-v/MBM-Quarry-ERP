@@ -112,14 +112,6 @@
       {
         "from": ".next/static",
         "to": "standalone/.next/static"
-      },
-      {
-        "from": "prisma/local.db",
-        "to": "standalone/prisma/local.db"
-      },
-      {
-        "from": ".env.production",
-        "to": "env/production.env"
       }
     ],
     "mac": {

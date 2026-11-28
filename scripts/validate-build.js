@@ -20,13 +20,11 @@ function validateBuild() {
   }
 
   let missingFiles = [];
+  let forbiddenResources = [];
 
   // Check files array
   if (buildConfig.files && Array.isArray(buildConfig.files)) {
     for (const filePattern of buildConfig.files) {
-      // In electron-builder, files can be globs, but we are just checking exact files defined.
-      // We skip globs or directories for this simple validation, or just check if it exists.
-      // E.g., "desktop/main.js", "desktop/preload.js"
       if (!filePattern.includes('*')) {
         const filePath = path.join(projectRoot, filePattern);
         if (!fs.existsSync(filePath)) {
@@ -36,16 +34,46 @@ function validateBuild() {
     }
   }
 
-  // Check extraResources
+  // Check extraResources — and REJECT forbidden items (P2.1)
+  const FORBIDDEN_RESOURCES = ['prisma/local.db', '.env.production', 'local.db', 'production.env'];
+  
   if (buildConfig.extraResources && Array.isArray(buildConfig.extraResources)) {
     for (const resource of buildConfig.extraResources) {
-      if (resource.from && !resource.from.includes('*')) {
-        const filePath = path.join(projectRoot, resource.from);
+      const from = typeof resource === 'string' ? resource : resource.from;
+      if (!from) continue;
+
+      // P2.1: Fail build if forbidden resources appear
+      for (const forbidden of FORBIDDEN_RESOURCES) {
+        if (from.includes(forbidden)) {
+          forbiddenResources.push(`FORBIDDEN extraResource detected: "${from}" — must not ship bundled databases or credential files`);
+        }
+      }
+
+      if (!from.includes('*')) {
+        const filePath = path.join(projectRoot, from);
         if (!fs.existsSync(filePath)) {
-          missingFiles.push(`Required extraResource missing: ${resource.from}`);
+          missingFiles.push(`Required extraResource missing: ${from}`);
         }
       }
     }
+  }
+
+  // Also check the release output directory for leaked files
+  const releaseDir = path.join(projectRoot, 'release-v2', 'win-unpacked', 'resources');
+  if (fs.existsSync(releaseDir)) {
+    for (const forbidden of ['local.db', 'production.env', '.env.production']) {
+      const leaked = findFileRecursive(releaseDir, forbidden);
+      if (leaked) {
+        forbiddenResources.push(`FORBIDDEN file found in release output: ${leaked}`);
+      }
+    }
+  }
+
+  if (forbiddenResources.length > 0) {
+    console.error('\n🚫 BUILD SECURITY VIOLATION 🚫');
+    forbiddenResources.forEach(err => console.error(` - ${err}`));
+    console.error('\nInstallers must NEVER ship pre-populated databases or credential .env files.');
+    process.exit(1);
   }
 
   if (missingFiles.length > 0) {
@@ -56,6 +84,21 @@ function validateBuild() {
   } else {
     console.log('[Build Validator] All critical files are present. Build is safe to proceed. ✅');
   }
+}
+
+function findFileRecursive(dir, filename) {
+  try {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        const found = findFileRecursive(full, filename);
+        if (found) return found;
+      } else if (entry.name === filename) {
+        return full;
+      }
+    }
+  } catch (e) {}
+  return null;
 }
 
 validateBuild();

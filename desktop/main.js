@@ -246,18 +246,15 @@ async function createWindow() {
     const userDataPath = app.getPath("userData");
     const dbName = "quarry.db";
     const dbPath = path.join(userDataPath, dbName);
-    const packagedDbPath = path.join(process.resourcesPath, "standalone", "prisma", "local.db");
 
-    // Copy initial DB if it doesn't exist
+    // P2.2: Fresh install creates DB via initializeDatabase() (migrations 001-008).
+    // No bundled local.db needed — ensure userData dir exists.
+    if (!fs.existsSync(userDataPath)) {
+      fs.mkdirSync(userDataPath, { recursive: true });
+    }
     if (!fs.existsSync(dbPath)) {
-      updateSplashStatus("INITIALIZING DATABASE...");
-      console.log("Initializing database at", dbPath);
-      try {
-        fs.copyFileSync(packagedDbPath, dbPath);
-      } catch (e) {
-        console.error("Failed to copy pristine DB", e);
-        dialog.showErrorBox("Database Error", "Failed to initialize local database.");
-      }
+      updateSplashStatus("PREPARING FIRST RUN...");
+      console.log("Fresh install detected — DB will be created by initializeDatabase()");
     }
 
     const dbUrlFormatted = dbPath.replace(/\\/g, '/');
@@ -399,23 +396,48 @@ async function createWindow() {
           dialog.showErrorBox("Recovery Failed", `Could not restore database:\n${recoveryErr.message}`);
         }
       } else if (response === 1) {
-        // Factory Reset
+        // Factory Reset — P2.2: No bundled local.db; wipe quarry.db so
+        // initializeDatabase() recreates a clean schema-migrated DB on relaunch.
         try {
           console.log("Factory resetting database...");
           const userDataPath = app.getPath("userData");
           const dbPath = path.join(userDataPath, "quarry.db");
           
-          if (fs.existsSync(dbPath)) {
-            fs.unlinkSync(dbPath);
+          // Two-step confirmation
+          const confirm = dialog.showMessageBoxSync({
+            type: 'warning',
+            title: 'Confirm Factory Reset',
+            message: 'This will permanently delete ALL local data and create a fresh empty database.\n\nAre you absolutely sure?',
+            buttons: ['Cancel', 'Yes, Reset Everything'],
+            defaultId: 0
+          });
+          if (confirm !== 1) return;
+
+          // Attempt backup before wiping
+          const backupDir = path.join(app.getPath('documents'), 'MBM-Backups');
+          const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+          const preResetDir = path.join(backupDir, `pre-factory-reset-${timestamp}`);
+          try {
+            if (!fs.existsSync(preResetDir)) fs.mkdirSync(preResetDir, { recursive: true });
+            for (const f of ['quarry.db', 'quarry.db-wal', 'quarry.db-shm']) {
+              const src = path.join(userDataPath, f);
+              if (fs.existsSync(src)) fs.copyFileSync(src, path.join(preResetDir, f));
+            }
+            console.log("Pre-factory-reset backup saved to", preResetDir);
+          } catch (backupErr) {
+            console.error("Pre-reset backup failed (continuing anyway):", backupErr);
           }
-          
-          const packagedDbPath = path.join(process.resourcesPath, "standalone", "prisma", "local.db");
-          fs.copyFileSync(packagedDbPath, dbPath);
+
+          // Wipe DB files
+          for (const f of ['quarry.db', 'quarry.db-wal', 'quarry.db-shm']) {
+            const p = path.join(userDataPath, f);
+            if (fs.existsSync(p)) fs.unlinkSync(p);
+          }
           
           dialog.showMessageBoxSync({
             type: 'info',
             title: 'Factory Reset Successful',
-            message: `Successfully reset the local database. The application will now restart. Please use the 'Sync from Cloud' feature to restore your data.`
+            message: `Successfully reset the local database. The application will now restart.\nA backup was saved to:\n${preResetDir}`
           });
           app.relaunch();
           app.exit(0);
@@ -455,6 +477,16 @@ const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {
   app.quit();
 } else {
+  // P2.2: Focus existing window when a second instance is launched
+  app.on("second-instance", () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    } else if (splashWindow && !splashWindow.isDestroyed()) {
+      splashWindow.focus();
+    }
+  });
+
   app.on("ready", () => {
     // Setup electron-log
     const log = require('electron-log');
@@ -497,11 +529,10 @@ if (!gotTheLock) {
         const documentsPath = app.getPath('documents');
         const backupDir = path.join(documentsPath, 'MBM-Backups');
 
-        // Check Critical Runtime Files
+        // Check Critical Runtime Files — P2.2: removed standalone/prisma/local.db
         const criticalFiles = [
           path.join(__dirname, "preload.js"),
-          path.join(process.resourcesPath, "standalone", "server.js"),
-          path.join(process.resourcesPath, "standalone", "prisma", "local.db")
+          path.join(process.resourcesPath, "standalone", "server.js")
         ];
 
         for (const file of criticalFiles) {
@@ -614,11 +645,26 @@ if (!gotTheLock) {
     }
   });
   
-  // Cleanup child process on exit
-  app.on("will-quit", () => {
-    if (nextProcess) {
-      console.log("Killing Next.js child process...");
-      nextProcess.kill();
+  // Cleanup child process on exit — P2.2: graceful shutdown with timeout
+  app.on("will-quit", (e) => {
+    if (nextProcess && !nextProcess.killed) {
+      e.preventDefault();
+      console.log("Stopping Next.js child process gracefully...");
+      nextProcess.kill("SIGTERM");
+      const killTimer = setTimeout(() => {
+        try {
+          if (nextProcess && !nextProcess.killed) {
+            console.log("Force-killing Next.js child process...");
+            nextProcess.kill("SIGKILL");
+          }
+        } catch (err) {}
+        app.exit(0);
+      }, 5000);
+      nextProcess.once("exit", () => {
+        clearTimeout(killTimer);
+        console.log("Next.js child process exited cleanly.");
+        app.exit(0);
+      });
     }
   });
 }

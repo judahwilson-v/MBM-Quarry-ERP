@@ -24,14 +24,15 @@ function resolveDatabaseUrl(): string {
     return process.env.DATABASE_URL;
   }
   const dbPath = path.resolve(process.cwd(), "prisma", "local.db");
-  return `file:${dbPath}`;
+  return `file:${dbPath}?connection_limit=1`;
 }
 
 // Helper to extract the filesystem path from a DATABASE_URL.
 // Handles: "file:./local.db", "file:/abs/path", "file:C:\path", "./relative"
+// Strips query parameters so restore operations target the actual file.
 export function getDatabaseFilePath(): string {
   const dbUrl = process.env.DATABASE_URL || `file:${path.resolve(process.cwd(), "prisma", "local.db")}`;
-  return dbUrl.replace(/^file:/, "");
+  return dbUrl.replace(/^file:/, "").split("?")[0];
 }
 
 export function getPrisma() {
@@ -49,7 +50,16 @@ export async function ensureDatabase() {
   if (!globalForPrisma.databaseReady) {
     globalForPrisma.databaseReady = (async () => {
       recoverInterruptedRestore(getDatabaseFilePath());
-      await initializeDatabase(getPrisma());
+
+      // P2.3: Set SQLite pragmas BEFORE initializeDatabase so migrations
+      // and bootstrap run under WAL mode with busy_timeout protection.
+      const prisma = getPrisma();
+      await prisma.$queryRawUnsafe("PRAGMA journal_mode = WAL;");
+      await prisma.$executeRawUnsafe("PRAGMA synchronous = NORMAL;");
+      await prisma.$executeRawUnsafe("PRAGMA busy_timeout = 5000;");
+      await prisma.$executeRawUnsafe("PRAGMA foreign_keys = ON;");
+
+      await initializeDatabase(prisma);
     })();
   }
 
