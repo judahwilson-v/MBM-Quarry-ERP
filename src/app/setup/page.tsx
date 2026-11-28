@@ -110,11 +110,19 @@ export default function SetupWizard() {
       }
 
       const additionalOwners = [];
-      if (vijaiPin.trim()) {
-        additionalOwners.push({ name: "VIJAI", pin: vijaiPin.trim(), supabaseUid: vijaiUid.trim() || undefined });
+      if (vijaiPin.trim() || vijaiUid.trim()) {
+        additionalOwners.push({
+          name: "VIJAI",
+          ...(vijaiPin.trim() ? { pin: vijaiPin.trim() } : {}),
+          supabaseUid: vijaiUid.trim() || undefined,
+        });
       }
-      if (ajaiPin.trim()) {
-        additionalOwners.push({ name: "AJAI", pin: ajaiPin.trim(), supabaseUid: ajaiUid.trim() || undefined });
+      if (ajaiPin.trim() || ajaiUid.trim()) {
+        additionalOwners.push({
+          name: "AJAI",
+          ...(ajaiPin.trim() ? { pin: ajaiPin.trim() } : {}),
+          supabaseUid: ajaiUid.trim() || undefined,
+        });
       }
 
       const workers = [];

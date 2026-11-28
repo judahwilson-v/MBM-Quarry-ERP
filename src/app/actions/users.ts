@@ -144,8 +144,9 @@ export async function setUserActive(id: string, active: boolean, adminPin?: stri
 
 export type BootstrapOwnerAccount = {
   name: string;
-  pin: string;
+  pin?: string;
   supabaseUid?: string | null;
+  principalId?: string | null;
 };
 
 export type BootstrapWorkerAccount = {
@@ -159,7 +160,7 @@ export type BootstrapFirstRunInput = {
   gstNumber?: string;
   adminPin: string;
   deletePin: string;
-  controlPrincipal: BootstrapOwnerAccount;
+  controlPrincipal: BootstrapOwnerAccount & { pin: string };
   additionalOwners?: BootstrapOwnerAccount[];
   workers: BootstrapWorkerAccount[];
   quarrySiteId?: string;
@@ -218,18 +219,54 @@ export async function bootstrapFirstRunIdentity(input: BootstrapFirstRunInput) {
       throw new Error("At least one operator account (e.g. EMP1) is required.");
     }
 
-    const ownerAccounts = [input.controlPrincipal, ...(input.additionalOwners ?? [])].map((o) => ({
-      name: o.name?.trim() ?? "",
-      pin: o.pin ?? "",
-      supabaseUid: o.supabaseUid?.trim() || null,
-    }));
+    const ownerAccounts = [input.controlPrincipal, ...(input.additionalOwners ?? [])].map((o, idx) => {
+      const name = o.name?.trim() ?? "";
+      const supabaseUid = o.supabaseUid?.trim() || null;
+      const derivedPrincipal =
+        o.principalId?.trim() ||
+        (supabaseUid ? name.replace(/[^A-Za-z0-9_-]+/g, "_").toUpperCase() : "");
+      return {
+        isPrimary: idx === 0,
+        name,
+        pin: o.pin?.trim() ?? "",
+        supabaseUid,
+        principalId: derivedPrincipal || null,
+      };
+    });
     const workerAccounts = input.workers.map((w) => ({
       name: w.name?.trim() ?? "",
       pin: w.pin ?? "",
     }));
 
     const seenNames = new Set<string>();
-    for (const acc of [...ownerAccounts, ...workerAccounts]) {
+    const seenPrincipals = new Set<string>();
+    for (const acc of ownerAccounts) {
+      if (!acc.name) throw new Error("All user accounts must have a name.");
+      if (acc.isPrimary && acc.pin.length < 4) {
+        throw new Error(`Account "${acc.name}" PIN must be at least 4 digits.`);
+      }
+      if (!acc.isPrimary && acc.pin && acc.pin.length < 4) {
+        throw new Error(`Account "${acc.name}" PIN must be at least 4 digits.`);
+      }
+      if (!acc.isPrimary && !acc.pin && !acc.supabaseUid) {
+        throw new Error(`Account "${acc.name}" requires either a PIN or a website Supabase UID.`);
+      }
+      const lower = acc.name.toLowerCase();
+      if (seenNames.has(lower)) {
+        throw new Error(`Duplicate account name: "${acc.name}".`);
+      }
+      seenNames.add(lower);
+      if (acc.principalId) {
+        if (!/^[A-Za-z0-9_-]{1,128}$/.test(acc.principalId)) {
+          throw new Error(`Invalid website principal ID format for owner "${acc.name}".`);
+        }
+        if (seenPrincipals.has(acc.principalId)) {
+          throw new Error(`Duplicate website principal ID: "${acc.principalId}".`);
+        }
+        seenPrincipals.add(acc.principalId);
+      }
+    }
+    for (const acc of workerAccounts) {
       if (!acc.name) throw new Error("All user accounts must have a name.");
       if (!acc.pin || acc.pin.length < 4) {
         throw new Error(`Account "${acc.name}" PIN must be at least 4 digits.`);
@@ -281,19 +318,32 @@ export async function bootstrapFirstRunIdentity(input: BootstrapFirstRunInput) {
         },
       });
 
-      const createdOwners: Array<{ id: string; name: string; role: string; supabaseUid: string | null }> = [];
+      const createdOwners: Array<{ id: string; name: string; role: string }> = [];
+      const websiteBindings: Array<{ id: string; name: string; supabaseUid: string }> = [];
       for (const owner of ownerAccounts) {
-        const { hash, salt } = hashPin(owner.pin);
-        const row = await tx.appUser.create({
-          data: {
+        let localOwnerId = owner.principalId;
+        if (owner.pin) {
+          const { hash, salt } = hashPin(owner.pin);
+          const row = await tx.appUser.create({
+            data: {
+              ...(owner.principalId ? { id: owner.principalId } : {}),
+              name: owner.name,
+              pinHash: hash,
+              pinSalt: salt,
+              role: "owner",
+              active: true,
+            },
+          });
+          localOwnerId = row.id;
+          createdOwners.push({ id: row.id, name: row.name, role: row.role });
+        }
+        if (owner.supabaseUid && localOwnerId) {
+          websiteBindings.push({
+            id: localOwnerId,
             name: owner.name,
-            pinHash: hash,
-            pinSalt: salt,
-            role: "owner",
-            active: true,
-          },
-        });
-        createdOwners.push({ id: row.id, name: row.name, role: row.role, supabaseUid: owner.supabaseUid });
+            supabaseUid: owner.supabaseUid,
+          });
+        }
       }
 
       const controlUser = createdOwners[0];
@@ -325,20 +375,18 @@ export async function bootstrapFirstRunIdentity(input: BootstrapFirstRunInput) {
       });
 
       // Bind website owner mappings (exact 4 sorted keys active,id,name,version per owner-mapping.ts)
-      for (const owner of createdOwners) {
-        if (owner.supabaseUid) {
-          const mapping = JSON.stringify({
-            active: true,
-            id: owner.id,
-            name: owner.name,
-            version: 1,
-          });
-          await tx.appMeta.upsert({
-            where: { key: `${WEBSITE_MAPPING_PREFIX}${owner.supabaseUid}` },
-            update: { value: mapping },
-            create: { key: `${WEBSITE_MAPPING_PREFIX}${owner.supabaseUid}`, value: mapping },
-          });
-        }
+      for (const binding of websiteBindings) {
+        const mapping = JSON.stringify({
+          active: true,
+          id: binding.id,
+          name: binding.name,
+          version: 1,
+        });
+        await tx.appMeta.upsert({
+          where: { key: `${WEBSITE_MAPPING_PREFIX}${binding.supabaseUid}` },
+          update: { value: mapping },
+          create: { key: `${WEBSITE_MAPPING_PREFIX}${binding.supabaseUid}`, value: mapping },
+        });
       }
 
       // Single-quarry lock (R5-09) and permanent enrollment seal
@@ -392,7 +440,7 @@ export async function bootstrapFirstRunIdentity(input: BootstrapFirstRunInput) {
           quarrySiteId,
           ownersProvisioned: createdOwners.map((o) => o.name),
           workersProvisioned: createdWorkers.map((w) => w.name),
-          websiteBindingsCount: createdOwners.filter((o) => !!o.supabaseUid).length,
+          websiteBindingsCount: websiteBindings.length,
         },
       });
 

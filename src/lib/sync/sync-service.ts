@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { syncReadProjection, syncResponseRows } from './read-projection';
 import { projectSyncRecord } from "./credential-hygiene";
 import { findLegacyRowsAfter, isActiveOutboxEntity } from './legacy-pending';
@@ -74,6 +75,81 @@ function toCamelCase(obj: any): any {
     }, {} as any);
   }
   return obj;
+}
+
+type ModelScalarMeta = {
+  allowedKeys: Set<string>;
+  requiredFields: Array<{ name: string; dbName: string }>;
+};
+
+const MODEL_SCALAR_META: Map<string, ModelScalarMeta> = (() => {
+  const map = new Map<string, ModelScalarMeta>();
+  const models = Prisma?.dmmf?.datamodel?.models ?? [];
+  for (const model of models) {
+    const allowedKeys = new Set<string>();
+    const requiredFields: Array<{ name: string; dbName: string }> = [];
+    for (const field of model.fields) {
+      if (field.kind !== "scalar") continue;
+      const dbName = field.dbName ?? field.name;
+      allowedKeys.add(field.name);
+      allowedKeys.add(dbName);
+      if (field.isRequired) {
+        requiredFields.push({ name: field.name, dbName });
+      }
+    }
+    map.set(model.name, { allowedKeys, requiredFields });
+  }
+  return map;
+})();
+
+function filterScalarColumns(modelName: string, row: Record<string, unknown>): Record<string, unknown> {
+  const meta = MODEL_SCALAR_META.get(modelName);
+  if (!meta) return row;
+  const filtered: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(row)) {
+    if (meta.allowedKeys.has(key)) {
+      filtered[key] = value;
+    }
+  }
+  return filtered;
+}
+
+function isCompleteScalarSnapshot(modelName: string, row: Record<string, unknown>): boolean {
+  const id = row.id;
+  if (typeof id !== "string" || id.length === 0) return false;
+  const meta = MODEL_SCALAR_META.get(modelName);
+  if (!meta) return true;
+  return meta.requiredFields.every((f) => row[f.name] !== undefined || row[f.dbName] !== undefined);
+}
+
+/**
+ * Audit logs from ChangeRequest approvals, Fleet, Weighbridge, Vehicle CSV imports,
+ * and EmployeeLedger sometimes store partial summaries or extra metadata keys
+ * (e.g. `{ proposed, derived }`, `{ status: "VOID" }`, `{ importedFromLine }`).
+ * Strip non-schema keys and fall back to the live SQLite row when the audit snapshot
+ * is incomplete so Supabase upserts never fail with unknown/missing column errors.
+ */
+async function resolveUpsertEntityPayload(
+  db: Awaited<ReturnType<typeof getDb>>,
+  modelName: string,
+  config: (typeof SYNC_MODEL_CONFIG)[keyof typeof SYNC_MODEL_CONFIG],
+  entityId: string,
+  rawEntityData: Record<string, unknown>
+): Promise<{ skipUpsert: boolean; data: Record<string, unknown> | null }> {
+  const filtered = filterScalarColumns(modelName, rawEntityData);
+  if (isCompleteScalarSnapshot(modelName, filtered)) {
+    return { skipUpsert: false, data: filtered };
+  }
+
+  const delegate = (db as any)?.[config.delegate];
+  if (typeof delegate?.findUnique === "function" && entityId) {
+    const liveRow = await delegate.findUnique({ where: { id: entityId } });
+    if (liveRow && typeof liveRow === "object") {
+      return { skipUpsert: false, data: filterScalarColumns(modelName, liveRow as Record<string, unknown>) };
+    }
+  }
+
+  return { skipUpsert: true, data: null };
 }
 
 export interface SyncErrorItem {
@@ -238,7 +314,7 @@ export async function pushSync(): Promise<SyncResult> {
               }
               throw new Error(`[Sync Push] Delete failed for ${config.table}:${log.entityId}: ${error.message}`);
             }
-          } else if ((log.action === "create" || log.action === "update") && log.payload) {
+          } else if ((log.action === "create" || log.action === "update") && log.payload && modelName) {
             let entityData: any;
             try {
               entityData = extractEntityData(JSON.parse(log.payload));
@@ -251,39 +327,42 @@ export async function pushSync(): Promise<SyncResult> {
               continue;
             }
 
-            const snakeData = toSnakeCase(entityData);
-            console.log(`[Sync Push] Upserting ${config.table}:${String(snakeData.id ?? log.entityId)}`);
-            const { error } = await supabase.from(config.table).upsert(snakeData, { onConflict: 'id' });
-            if (error) {
-              if (error.code === '23503' || error.message?.includes('foreign key')) {
-                console.warn(`[Sync Push] Holding ${config.table}:${log.entityId} (FK dep missing, will retry)`);
-                heldLogs.push(log);
-                continue;
-              }
-              if (error.code === '23505') {
-                console.warn(`[Sync Push] Unique constraint violation on ${config.table}:${log.entityId}. Resolving...`);
-                if (config.table === 'parties' && snakeData.party_name) {
-                  snakeData.party_name = `${snakeData.party_name} (Merge ${log.entityId.slice(-4)})`;
-                } else if (config.table === 'vehicles' && snakeData.vehicle_number) {
-                  snakeData.vehicle_number = `${snakeData.vehicle_number} (Merge ${log.entityId.slice(-4)})`;
-                } else if (config.table === 'suppliers' && snakeData.supplier_name) {
-                  snakeData.supplier_name = `${snakeData.supplier_name} (Merge ${log.entityId.slice(-4)})`;
-                } else if (config.table === 'employees' && snakeData.name) {
-                  snakeData.name = `${snakeData.name} (Merge ${log.entityId.slice(-4)})`;
-                } else if (config.table === 'materials' && snakeData.material_name) {
-                  snakeData.material_name = `${snakeData.material_name} (Merge ${log.entityId.slice(-4)})`;
-                } else if (config.table === 'weighbridge_tickets' && snakeData.ticket_number !== undefined && snakeData.ticket_number !== null) {
-                  const currentNum = typeof snakeData.ticket_number === 'number' ? snakeData.ticket_number : (parseInt(String(snakeData.ticket_number), 10) || 0);
-                  snakeData.ticket_number = currentNum + 900000;
-                } else if (config.table === 'outgoing_sales' && snakeData.serial_number) {
-                  snakeData.serial_number = null; // Drop conflicting auto-number
+            const resolved = await resolveUpsertEntityPayload(db, modelName, config, log.entityId, entityData);
+            if (!resolved.skipUpsert && resolved.data) {
+              const snakeData = toSnakeCase(resolved.data);
+              console.log(`[Sync Push] Upserting ${config.table}:${String(snakeData.id ?? log.entityId)}`);
+              const { error } = await supabase.from(config.table).upsert(snakeData, { onConflict: 'id' });
+              if (error) {
+                if (error.code === '23503' || error.message?.includes('foreign key')) {
+                  console.warn(`[Sync Push] Holding ${config.table}:${log.entityId} (FK dep missing, will retry)`);
+                  heldLogs.push(log);
+                  continue;
                 }
-                const { error: retryError } = await supabase.from(config.table).upsert(snakeData, { onConflict: 'id' });
-                if (retryError) {
-                  throw new Error(`[Sync Push] Upsert retry failed for ${config.table}:${log.entityId}: ${retryError.message}`);
+                if (error.code === '23505') {
+                  console.warn(`[Sync Push] Unique constraint violation on ${config.table}:${log.entityId}. Resolving...`);
+                  if (config.table === 'parties' && snakeData.party_name) {
+                    snakeData.party_name = `${snakeData.party_name} (Merge ${log.entityId.slice(-4)})`;
+                  } else if (config.table === 'vehicles' && snakeData.vehicle_number) {
+                    snakeData.vehicle_number = `${snakeData.vehicle_number} (Merge ${log.entityId.slice(-4)})`;
+                  } else if (config.table === 'suppliers' && snakeData.supplier_name) {
+                    snakeData.supplier_name = `${snakeData.supplier_name} (Merge ${log.entityId.slice(-4)})`;
+                  } else if (config.table === 'employees' && snakeData.name) {
+                    snakeData.name = `${snakeData.name} (Merge ${log.entityId.slice(-4)})`;
+                  } else if (config.table === 'materials' && snakeData.material_name) {
+                    snakeData.material_name = `${snakeData.material_name} (Merge ${log.entityId.slice(-4)})`;
+                  } else if (config.table === 'weighbridge_tickets' && snakeData.ticket_number !== undefined && snakeData.ticket_number !== null) {
+                    const currentNum = typeof snakeData.ticket_number === 'number' ? snakeData.ticket_number : (parseInt(String(snakeData.ticket_number), 10) || 0);
+                    snakeData.ticket_number = currentNum + 900000;
+                  } else if (config.table === 'outgoing_sales' && snakeData.serial_number) {
+                    snakeData.serial_number = null; // Drop conflicting auto-number
+                  }
+                  const { error: retryError } = await supabase.from(config.table).upsert(snakeData, { onConflict: 'id' });
+                  if (retryError) {
+                    throw new Error(`[Sync Push] Upsert retry failed for ${config.table}:${log.entityId}: ${retryError.message}`);
+                  }
+                } else {
+                  throw new Error(`[Sync Push] Upsert failed for ${config.table}:${log.entityId}: ${error.message}`);
                 }
-              } else {
-                throw new Error(`[Sync Push] Upsert failed for ${config.table}:${log.entityId}: ${error.message}`);
               }
             }
           }
@@ -337,16 +416,19 @@ export async function pushSync(): Promise<SyncResult> {
                 }
                 throw new Error(`Delete failed for ${config.table}:${log.entityId}: ${error.message}`);
               }
-            } else if ((log.action === "create" || log.action === "update") && log.payload) {
+            } else if ((log.action === "create" || log.action === "update") && log.payload && modelName) {
               const entityData = extractEntityData(JSON.parse(log.payload));
-              const snakeData = toSnakeCase(entityData);
-              const { error } = await supabase.from(config.table).upsert(snakeData, { onConflict: 'id' });
-              if (error) {
-                if (error.code === '23503' || error.message?.includes('foreign key')) {
-                  nextHeld.push(log);
-                  continue;
+              const resolved = await resolveUpsertEntityPayload(db, modelName, config, log.entityId, entityData);
+              if (!resolved.skipUpsert && resolved.data) {
+                const snakeData = toSnakeCase(resolved.data);
+                const { error } = await supabase.from(config.table).upsert(snakeData, { onConflict: 'id' });
+                if (error) {
+                  if (error.code === '23503' || error.message?.includes('foreign key')) {
+                    nextHeld.push(log);
+                    continue;
+                  }
+                  throw new Error(`Upsert failed for ${config.table}:${log.entityId}: ${error.message}`);
                 }
-                throw new Error(`Upsert failed for ${config.table}:${log.entityId}: ${error.message}`);
               }
             }
             const { error: auditError } = await supabase.from("audit_logs").upsert(toSnakeCase(log));
@@ -395,6 +477,7 @@ export async function pushSync(): Promise<SyncResult> {
       }
 
       // Event, ledger, and inventory projections
+      const remappedStockIds = new Map<string, string>();
       for (const modelName of DIRECT_PUSH_MODELS) {
         if (!isLegacyPushMutationEnabled(modelName)) continue;
         const config = SYNC_MODEL_CONFIG[modelName];
@@ -405,12 +488,78 @@ export async function pushSync(): Promise<SyncResult> {
 
           for (const row of rows as Record<string, unknown>[]) {
             try {
-              const snakeData = toSnakeCase(row);
+              const snakeData = toSnakeCase(filterScalarColumns(modelName, row));
+              if (
+                config.table === 'inventory_transactions' &&
+                typeof snakeData.stock_id === 'string' &&
+                remappedStockIds.has(snakeData.stock_id)
+              ) {
+                snakeData.stock_id = remappedStockIds.get(snakeData.stock_id);
+              }
               console.log(`[Sync Push] Upserting projection ${config.table}:${String(snakeData.id)}`);
               const { error } = await supabase
                 .from(config.table)
                 .upsert(snakeData, { onConflict: 'id' });
               if (error) {
+                if (
+                  config.table === 'inventory_stock' &&
+                  (error.code === '23505' || error.message?.includes('inventory_stock_material_name_key')) &&
+                  snakeData.material_name
+                ) {
+                  const { data: remoteStock, error: fetchStockErr } = await supabase
+                    .from('inventory_stock')
+                    .select('id, unit, quantity, last_updated')
+                    .eq('material_name', String(snakeData.material_name))
+                    .maybeSingle();
+                  if (!fetchStockErr && remoteStock && remoteStock.id !== snakeData.id) {
+                    const localId = String(snakeData.id);
+                    const remoteId = String(remoteStock.id);
+                    const mergedQuantity = Number(remoteStock.quantity || 0) + Number(snakeData.quantity || 0);
+                    const { error: mergeUpdateErr } = await supabase
+                      .from('inventory_stock')
+                      .update({
+                        quantity: mergedQuantity,
+                        last_updated: snakeData.last_updated,
+                      })
+                      .eq('id', remoteId);
+                    if (mergeUpdateErr) {
+                      throw new Error(`[Sync Push] Projection merge update failed for ${config.table}:${remoteId}: ${mergeUpdateErr.message}`);
+                    }
+                    remappedStockIds.set(localId, remoteId);
+                    await db.$transaction(async (tx) => {
+                      await tx.inventoryStock.update({
+                        where: { id: localId },
+                        data: { materialName: `${String(snakeData.material_name)}__merge_${localId}` },
+                      });
+                      await tx.inventoryStock.upsert({
+                        where: { id: remoteId },
+                        update: {
+                          materialName: String(snakeData.material_name),
+                          unit: String(remoteStock.unit || snakeData.unit || 'TONS'),
+                          quantity: mergedQuantity,
+                          lastUpdated: new Date(String(snakeData.last_updated || new Date().toISOString())),
+                        },
+                        create: {
+                          id: remoteId,
+                          materialName: String(snakeData.material_name),
+                          unit: String(remoteStock.unit || snakeData.unit || 'TONS'),
+                          quantity: mergedQuantity,
+                          lastUpdated: new Date(String(snakeData.last_updated || new Date().toISOString())),
+                        },
+                      });
+                      await tx.inventoryTransaction.updateMany({
+                        where: { stockId: localId },
+                        data: { stockId: remoteId },
+                      });
+                      await tx.inventoryStock.delete({ where: { id: localId } });
+                    });
+                    console.log(`[Sync Push] Merged inventory_stock "${String(snakeData.material_name)}" (${localId} -> ${remoteId}, qty=${mergedQuantity})`);
+                    const rowDate = getRowTimestamp(row, config.timeField);
+                    if (rowDate > lastProcessedTime) lastProcessedTime = rowDate;
+                    pushedCount++;
+                    continue;
+                  }
+                }
                 throw new Error(`[Sync Push] Projection upsert failed for ${config.table}:${String(snakeData.id)}: ${error.message}`);
               }
               const rowDate = getRowTimestamp(row, config.timeField);
@@ -634,6 +783,38 @@ export async function pullSync(): Promise<SyncResult> {
                         }
                       } catch (matErr: any) {
                         console.warn(`[Sync Pull] Material merge fallback failed: ${matErr?.message}`);
+                      }
+                    }
+
+                    if (config.table === 'inventory_stock' && camelRow.materialName) {
+                      try {
+                        const existing = await delegate.findUnique({ where: { materialName: camelRow.materialName } });
+                        if (existing && existing.id !== camelRow.id) {
+                          const tempName = `${String(camelRow.materialName)}__merge_${existing.id}`;
+                          await db.$transaction(async (tx) => {
+                            await tx.inventoryStock.update({
+                              where: { id: existing.id },
+                              data: { materialName: tempName },
+                            });
+                            await tx.inventoryStock.upsert({
+                              where: { id: camelRow.id },
+                              update: camelRow,
+                              create: camelRow,
+                            });
+                            await tx.inventoryTransaction.updateMany({
+                              where: { stockId: existing.id },
+                              data: { stockId: camelRow.id },
+                            });
+                            await tx.inventoryStock.delete({ where: { id: existing.id } });
+                          });
+                          console.log(`[Sync Pull] InventoryStock "${camelRow.materialName}" (${existing.id} -> ${camelRow.id}) merged cleanly.`);
+                          pulledCount++;
+                          const rowDate = getRowTimestamp(camelRow, config.timeField);
+                          if (rowDate > lastProcessedTime) lastProcessedTime = rowDate;
+                          continue;
+                        }
+                      } catch (invErr: any) {
+                        console.warn(`[Sync Pull] InventoryStock merge fallback failed: ${invErr?.message}`);
                       }
                     }
 

@@ -7,7 +7,7 @@ tags:
   - decisions
   - architecture
 moc: "[[HOME]]"
-last_updated: "2026-11-28"
+last_updated: "2026-11-29"
 ---
 
 # MBM Quarry ERP — Architecture Decisions
@@ -166,3 +166,10 @@ Launch (`v2.5`) is scoped strictly to the **Palakkad single quarry** (`quarry_si
 4. **Prisma `6.19.3` SQLite `PRAGMA busy_timeout` & Build/Standalone Hygiene**: Switched `PRAGMA busy_timeout = 5000;` in `src/lib/prisma.ts:59` from `$executeRawUnsafe` to `$queryRawUnsafe` (SQLite returns a row for `busy_timeout`), wrapped `npm run build` in `scripts/build-app.js` using an isolated temp prerender DB (`DATABASE_URL` in `os.tmpdir()`), stripped `.env*`/`*.db*`/`sync-credentials.enc` from `.next/standalone` in `scripts/copy-prisma-engine.js`, and enforced `.next/standalone` + `release-v2` secret scanning in `scripts/validate-build.js` + `.github/workflows/ci.yml`.
 5. **Cross-Platform Test Suite & CI Unification**: Made all 8 `tests/*/runner.mjs` runners and `network-deny.cjs` Windows-compatible, added `tests/inventory/migration-001-to-009.test.ts` (real v8 -> v9 upgrade without data loss), and wired `scripts/run-test-suites.mjs` into `npm test` and `npm run verify:all`.
 **Reason**: Eliminates production SQLite driver crashes, `.next/standalone/.env` secret leakage in installers, multi-site sync mixups, and silent CI blind spots while upholding `GEMINI.md` data-preservation guarantees.
+
+## D-027: P6.2 Live Cloud/Desktop E2E Contract Fixes
+1. **Canonical Owner `principalId` in First-Run Bootstrap (`src/app/actions/users.ts`, `src/app/setup/page.tsx`)**: Mapped enrolled owner identities (`JUDAH`, `VIJAI`, `AJAI`) via canonical uppercase `principalId` in both `AppUser.id` (for un-enrolled DBs) and `AppMeta["website_approver_user:<uid>"]` instead of random CUIDs, aligning desktop approval polling with `website_approver_principals.principal_id`. Added optional PIN support on `BootstrapOwnerAccount` for additional website-linked owners.
+2. **DMMF Scalar Column Filtering & Partial Snapshot Resolution (`src/lib/sync/sync-service.ts`)**: Added `MODEL_SCALAR_META`, `filterScalarColumns()`, `isCompleteScalarSnapshot()`, and `resolveUpsertEntityPayload()` across `pushSync()` so partial or synthetic-annotated `AuditLog.after` payloads (`edit_fields`, `edit_remarks`, `void` with synthetic `status: "VOID"`, `{ remarks }`) resolve cleanly against current SQLite scalar columns without PostgREST schema errors.
+3. **`inventory_stock` `material_name` Collision Merge (`src/lib/sync/sync-service.ts`)**: Added deterministic `23505` / `inventory_stock_material_name_key` merge resolution in `pushSync()` (`DIRECT_PUSH_MODELS`, remapping local `stock_id` to canonical remote ID and merging quantities losslessly without double-counting) and `P2002` resolution in `pullSync()` (re-keying local `InventoryTransaction.stockId` and `InventoryStock.id` atomically to the canonical remote ID).
+4. **`website_outgoing_sales` Void Exclusion (`supabase/migrations/20261129000000_website_views_exclude_voided.sql`)**: Updated `public.website_outgoing_sales` (`security_barrier=true, security_invoker=false`) to filter `AND voided_at IS NULL`, keeping `R5-03` compensating voids excluded from Owner Dashboard totals and lists without destructive deletion.
+**Reason**: Discovered and verified during live P6.2 E2E testing against Supabase `MBM1` and `https://mbm-owner-dashboard.vercel.app`.

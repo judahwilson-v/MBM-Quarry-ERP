@@ -13,8 +13,9 @@ vi.mock('@/lib/prisma', () => ({ getDb: async () => state.db }));
 vi.mock('@/lib/sync/connectivity', () => ({ checkOnlineStatus: async () => state.online }));
 vi.mock('@/lib/supabase/client-sync', () => ({ createSyncClient: async () => state.mockSupabase }));
 
-import { requestSaleRemarksEdit, decideChangeRequest } from '@/app/actions/change-requests';
+import { requestSaleRemarksEdit, requestSaleFieldEdit, requestSaleDelete, decideChangeRequest } from '@/app/actions/change-requests';
 import { pollWebsiteApprovals, triggerSync } from '@/app/actions/sync';
+import { pushSync } from '@/lib/sync/sync-service';
 import { WEBSITE_MAPPING_PREFIX } from '@/lib/website/decision-bridge';
 import { syncWebsiteApprovals } from '@/lib/website/runner';
 import { ENROLLMENT_KEY, CONTROL_PRINCIPAL_KEY, newSessionToken } from '@/lib/identity/service';
@@ -57,6 +58,7 @@ beforeAll(async () => {
 function createMockSupabase(opts?: { remoteSiteId?: string | null }) {
   const remoteSiteId = opts && 'remoteSiteId' in opts ? opts.remoteSiteId : 'palakkad-main';
   const mirroredRequests = new Map<string, any>();
+  const upsertedTables: Array<{ table: string; row: any }> = [];
   const intents: Array<any> = [];
   const principals = new Map<string, { principal_id: string; active: boolean }>([
     ['cloud-owner-uid', { principal_id: ownerId, active: true }],
@@ -70,8 +72,11 @@ function createMockSupabase(opts?: { remoteSiteId?: string | null }) {
       return {
         upsert: async (rows: any) => {
           const list = Array.isArray(rows) ? rows : [rows];
-          if (table === 'website_change_requests') {
-            for (const row of list) mirroredRequests.set(row.id, row);
+          for (const row of list) {
+            upsertedTables.push({ table, row });
+            if (table === 'website_change_requests') {
+              mirroredRequests.set(row.id, row);
+            }
           }
           return { error: null };
         },
@@ -134,7 +139,7 @@ function createMockSupabase(opts?: { remoteSiteId?: string | null }) {
     },
   };
 
-  return { client, mirroredRequests, intents, rpcCalls, getAckCount: () => ackCount };
+  return { client, mirroredRequests, upsertedTables, intents, rpcCalls, getAckCount: () => ackCount };
 }
 
 it('P6.1: MBM_WEBSITE_BRIDGE_ENABLED=false halts bridge polling cleanly while local approval still works', async () => {
@@ -230,4 +235,59 @@ it('P6.1: full triggerSync round-trip mirrors PENDING request -> claims APPROVED
   expect(poll2).toEqual({ state: 'CHECKED', appliedCount: 0 });
   expect(mock.getAckCount()).toBe(1);
   expect(await db.auditLog.count({ where: { entityName: 'Sale', entityId: sale.id } })).toBe(auditCountBeforeReplay);
+});
+
+it('P6.2 prep: pushSync resolves partial edit_fields/edit_remarks audits and strips synthetic status on VOID sales', async () => {
+  const mock = createMockSupabase();
+  state.mockSupabase = mock.client;
+
+  const sale1 = await db.outgoingSale.create({
+    data: {
+      saleDate: new Date('2026-01-12T00:00:00'),
+      bookNumber: 2, pageNumber: 10, vehicleNumber: 'KL 09 P6 0010',
+      partyName: 'Field Edit Buyer', materialId, materialName: 'P61 Aggregate',
+      ratePerCft: 55, qty: 10, amount: 550, finalAmount: 550, remainingCredit: 550, remarks: 'orig',
+    },
+  });
+  const sale2 = await db.outgoingSale.create({
+    data: {
+      saleDate: new Date('2026-01-12T00:00:00'),
+      bookNumber: 2, pageNumber: 11, vehicleNumber: 'KL 09 P6 0011',
+      partyName: 'Void Sale Buyer', materialId, materialName: 'P61 Aggregate',
+      ratePerCft: 55, qty: 20, amount: 1100, finalAmount: 1100, remainingCredit: 1100, remarks: 'to-void',
+    },
+  });
+
+  const editReq = await requestSaleFieldEdit(
+    { saleId: sale1.id, changes: { qty: 15 }, reason: 'Scale recount', idempotencyKey: randomUUID() },
+    workerToken,
+  );
+  const voidReq = await requestSaleDelete(
+    { saleId: sale2.id, reason: 'Duplicate entry', idempotencyKey: randomUUID() },
+    workerToken,
+  );
+  expect(editReq.success && voidReq.success).toBe(true);
+  if (!editReq.success || !voidReq.success) throw new Error('Expected requests to succeed');
+
+  await decideChangeRequest(editReq.request.id, { approve: true, note: 'Approved edit' }, ownerToken);
+  await decideChangeRequest(voidReq.request.id, { approve: true, note: 'Approved void' }, ownerToken);
+
+  mock.upsertedTables.length = 0;
+  const syncRes = await pushSync();
+  expect(syncRes.status).toBe('IDLE');
+  expect(syncRes.errors).toEqual([]);
+
+  const saleUpserts = mock.upsertedTables.filter((u) => u.table === 'outgoing_sales');
+  const editedUpsert = saleUpserts.find((u) => u.row.id === sale1.id)?.row;
+  const voidedUpsert = saleUpserts.find((u) => u.row.id === sale2.id)?.row;
+  expect(editedUpsert).toBeDefined();
+  expect(editedUpsert.qty).toBe(15);
+  expect(editedUpsert.final_amount).toBe(825);
+  expect(editedUpsert.proposed).toBeUndefined();
+  expect(editedUpsert.derived).toBeUndefined();
+
+  expect(voidedUpsert).toBeDefined();
+  expect(voidedUpsert.voided_at).toBeTruthy();
+  expect(voidedUpsert.void_reason).toBe('Duplicate entry');
+  expect(voidedUpsert.status).toBeUndefined();
 });

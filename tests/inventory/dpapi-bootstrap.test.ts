@@ -127,7 +127,7 @@ describe("P2.6 & P3.5 Production First-Run Bootstrap, Owner Principals, and Site
     expect(secondTry.success).toBe(false);
     expect(secondTry.message).toMatch(/already complete|permanently locked/i);
 
-    // Website mappings strictly match owner-mapping contract
+    // Website mappings strictly match owner-mapping contract and align principalId
     for (const [uid, expectedName] of [
       ["uid-judah-1", "JUDAH"],
       ["uid-vijai-2", "VIJAI"],
@@ -137,7 +137,7 @@ describe("P2.6 & P3.5 Production First-Run Bootstrap, Owner Principals, and Site
         where: { key: `${WEBSITE_MAPPING_PREFIX}${uid}` },
       });
       const parsed = parseWebsiteOwnerMapping(meta?.value);
-      expect(parsed).toMatchObject({ name: expectedName, role: "website-owner" });
+      expect(parsed).toMatchObject({ id: expectedName, name: expectedName, role: "website-owner" });
     }
 
     // All three owners hold control authority; workers do not; fake role label without mapping does not
@@ -158,5 +158,36 @@ describe("P2.6 & P3.5 Production First-Run Bootstrap, Owner Principals, and Site
     for (const secret of ["9901", "9902", "9903", "1101", "1102", "5544", "6677", validToken, "pinHash", "pinSalt"]) {
       expect(joined).not.toContain(secret);
     }
+  });
+
+  it("supports website-only additional owners (supabaseUid without desktop PIN) cleanly", async () => {
+    delete process.env.MBM_TEST_ROOT;
+    const validToken = "fedcba9876543210fedcba9876543210";
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("MBM_SETUP_BOOT_TOKEN", validToken);
+
+    const res = await bootstrapFirstRunIdentity({
+      bootToken: validToken,
+      quarryName: "MBM Palakkad Crusher",
+      quarrySiteId: "palakkad-main",
+      adminPin: "5544",
+      deletePin: "6677",
+      controlPrincipal: { name: "JUDAH", pin: "9901", supabaseUid: "uid-judah-1" },
+      additionalOwners: [
+        { name: "VIJAI", supabaseUid: "uid-vijai-2" },
+      ],
+      workers: [{ name: "EMP1", pin: "1101" }],
+    });
+    expect(res.success).toBe(true);
+
+    const vijaiMeta = await state.db.appMeta.findUnique({
+      where: { key: `${WEBSITE_MAPPING_PREFIX}uid-vijai-2` },
+    });
+    expect(parseWebsiteOwnerMapping(vijaiMeta?.value)).toEqual({
+      id: "VIJAI",
+      name: "VIJAI",
+      role: "website-owner",
+    });
+    expect(await state.db.appUser.findUnique({ where: { name: "VIJAI" } })).toBeNull();
   });
 });
