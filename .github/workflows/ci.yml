@@ -9,8 +9,6 @@ on:
 jobs:
   test-and-build:
     runs-on: windows-latest
-    env:
-      DATABASE_URL: file:${{ runner.temp }}/ci-validate.db
 
     steps:
       - name: Checkout code
@@ -45,6 +43,8 @@ jobs:
         run: npx prisma generate
 
       - name: Validate Prisma schema
+        env:
+          DATABASE_URL: file:${{ runner.temp }}/ci-validate.db
         run: npx prisma validate
 
       - name: Verify TypeScript types

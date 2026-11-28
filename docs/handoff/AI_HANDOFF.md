@@ -31,7 +31,7 @@ session_checkpoint: "[[CHECKPOINT_2026_11_28]]"
 
 | Step / Phase | Status | Notes |
 |--------------|--------|-------|
-| P0.1 — Google Drive `BusinessPrivate` lockdown | 🔴 OWNER ACTION NEEDED | Verified still HTTP `200` publicly; remove link sharing on `BusinessPrivate` (`18uU1Y8A...`) |
+| P0.1 — Google Drive `BusinessPrivate` lockdown | ✅ DONE | Verified unauthenticated GET to `BusinessPrivate` (`18uU1Y8A...`) returns `302` to `accounts.google.com/ServiceLogin` |
 | P0.2 — GitHub PAT rotation & branch push | ✅ DONE | Working PAT verified (`judahwilson-v`); pushed both `MBM-Owner-Dashboard` & `MBM-Quarry-ERP` branches |
 | P0.3, P0.5 — Archive & Branch reconciliation | ✅ DONE | Stashed original workspace, created `remediation/v2.5-release-prep`, applied Nov 13 ZIP & docs |
 | P1.1 — R5 owner sign-off & `D-021`..`D-026` | ✅ DONE | All 10 R5 decisions ratified (`R5-04` 5% GST retains `PENDING ACCOUNTANT APPROVAL`) |
@@ -50,11 +50,10 @@ session_checkpoint: "[[CHECKPOINT_2026_11_28]]"
 ---
 
 ## Remaining Owner Manual Blockers & Warnings
-1. **🔴 P0.1 Drive Lockdown**: Restrict `BusinessPrivate` (`18uU1Y8AaV-Y80VoXJcyec5O8FwaDiagq`) on Google Drive (still HTTP `200` publicly).
-2. **🔴 Confirm `vijai@mbm.com` in Supabase Auth** (`P1.4`): Open Supabase Dashboard -> Authentication -> Users -> `vijai@mbm.com` -> Confirm user (`ajai@mbm.com` and `judahvijai@gmail.com` are already confirmed).
-3. **🔴 P5.2 Vercel Environment Variables**: Set `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, and `MBM_OWNER_LOGIN_BINDINGS` (with real UIDs `be314394-...`, `5eeee6b2-...`, `d64f3905-...`) in Vercel before merging `repair/review-mbm-2026-11-10` -> `main` (`P5.3`).
-4. **🔑 `MBM_SYNC_*` & Owner Passwords (for Live E2E `P1.5` / `P6.2`)**: Enter `MBM_SYNC_USERNAME` / `MBM_SYNC_PASSWORD` during DPAPI `/setup` (or staging test) to run live sync/bridge QA.
-5. **💻 Spare Windows PC & Accountant Sign-off (`P7.1` / `R5-04`)**: Clean Windows VM/PC needed for NSIS installer & 4-stage update test; accountant confirmation required for `5%` GST (`R5-04`) before production invoicing.
-6. **⚠️ GitHub Token Hygiene**: Rotate/scope the classic full-admin PAT provided in chat once remediation branch pushes & repo split complete.
+1. **🔴 Confirm `vijai@mbm.com` in Supabase Auth** (`P1.4`): Open Supabase Dashboard -> Authentication -> Users -> `vijai@mbm.com` -> Confirm user (`ajai@mbm.com` and `judahvijai@gmail.com` are already confirmed). Also replace `vijai@mbm.com`'s temporary password after testing.
+2. **🔴 P5.2 Vercel Environment Variables**: Set `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, and `MBM_OWNER_LOGIN_BINDINGS` (with real UIDs `be314394-...`, `5eeee6b2-...`, `d64f3905-...`) in Vercel before merging `repair/review-mbm-2026-11-10` -> `main` (`P5.3`).
+3. **🔑 `MBM_SYNC_*` & Owner Passwords (for Live E2E `P1.5` / `P6.2`)**: For desktop commissioning (`/setup` DPAPI store) and live sync/bridge verification, supply `mbm-desktop-sync@mbm.invalid` & owner credentials.
+4. **💻 Spare Windows PC & Accountant Sign-off (`P7.1` / `R5-04`)**: Clean Windows VM/PC needed for NSIS installer & 4-stage `MBM-Quarry-ERP-updates` test (`P7.1`–`P7.3`), Palakkad PC cutover (`P7.4`), and written accountant confirmation on `5%` GST (`R5-04`) before production invoicing.
+5. **⚠️ GitHub Token Hygiene**: Rotate/scope the classic full-admin PAT provided in chat once remediation branch pushes & repo split complete.
 
 > **Environment Reminders**: MinGit portable at `C:\Users\User\AppData\Local\MinGit\cmd` (`$env:PATH = "$env:LOCALAPPDATA\MinGit\cmd;$env:PATH"`). PowerShell ExecutionPolicy blocks `npm.ps1` — use `cmd /c "npm ..."`. Local stray `prisma/local.db*` and `.env*` inside `.next/standalone` must remain absent (`scripts/validate-build.js`).
