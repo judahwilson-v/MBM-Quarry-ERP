@@ -8,9 +8,9 @@
       "003_ensure_legacy_columns": "2cb8157cdc27910c6d3e7461ec9e8fad19714ffcc6133050eeb2e50e0eb72988",
       "004_backfill_timestamps": "f26cf2fc3d5cfcaf740a5a641d7a434e229179edc3656ee58c64b81a31744719",
       "005_outbox_foundation": "7066e2cd3e0be97b0d2d86a59bd26c06854090c945cd61aa142188e4dcb62ed1",
-      "006_worker_identity": "859d39039b6e825444d861c4eafaf67730a995e5ad974a2ddb2961c4d6a3bd0d",
-      "007_change_requests": "0a582c1a806e508f04153d863662030c597f4ed7cb9c5b5ee45e18fdbee460c0",
-      "008_change_request_fingerprint": "1b149374a4c6536ffb0c3586073355a078014a26cd8071e137b179c7a3b6bab2",
+      "006_worker_identity": "430f876d52639f8088de7b68df883620c5be7051675fce7fada3691d3ee6c176",
+      "007_change_requests": "33dec0798b8fc798369b6ab9197fda005ad1927a1670ad79f616d4c5f440c66a",
+      "008_change_request_fingerprint": "07abaaf1de6d7f27396ce0f67cb2a9c7f474f3be71712f4fe007e141c31dbc4c",
       "009_sale_void_and_actor_audit": "e9697e6bca80806164b99706fd17732269b0508060fb297d3cd341c6e77a4236"
     }
   },
@@ -23,7 +23,7 @@
       "20261128000000_phase3_void_actor_site_lock": "79faf7c6d600ed72d806df3abe3a81df465f6533a72b5660967e50803badf472"
     }
   },
-  "prismaSchemaChecksum": "3565e03e5fd4ad26d935357bdd7443571e01b794be2b79c9af6267d7ac7b7819",
-  "prismaPostgresSchemaChecksum": "ba179ca64044c45ff00c3e1e2f405c2aa25b302e3b031073b44b900b00241cfb",
+  "prismaSchemaChecksum": "067d7b453da4f956b1a8a93a296795284648cc3cb32350a927122d2bd54535d3",
+  "prismaPostgresSchemaChecksum": "f6688f28707d4698607ae8b405c0343151f984f0ca3e2af41266613148ea993e",
   "deviationsChecksum": "c27f4371bba1e2fe4e6dcc3191770cbdd9b9b251ea5fcf80e08b0e95593c418d"
 }

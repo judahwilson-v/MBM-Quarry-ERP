@@ -284,7 +284,7 @@ model PartyLedger {
   id            String   @id @default(dbgenerated("gen_random_uuid()"))
   partyId       String?  @map("party_id")
   partyName     String   @map("party_name")
-  date          DateTime @db.Timestamptz
+  date          DateTime
   time          String?
   type          String   // 'SALE', 'PURCHASE', 'PAYMENT_RECEIVED', 'PAYMENT_GIVEN', 'MANUAL_DEBIT', 'MANUAL_CREDIT'
   refId         String   @map("ref_id")
@@ -306,7 +306,7 @@ model PartyLedger {
 
 model CashTransfer {
   id            String   @id @default(dbgenerated("gen_random_uuid()"))
-  date          DateTime @db.Timestamptz
+  date          DateTime
   time          String
   type          String   // 'CASH_TO_BANK', 'BANK_TO_CASH'
   amount        Float
@@ -466,7 +466,7 @@ model Employee {
 model EmployeeLedger {
   id            String   @id @default(dbgenerated("gen_random_uuid()"))
   employeeId    String   @map("employee_id")
-  date          DateTime @db.Timestamptz
+  date          DateTime
   type          String   // 'SALARY', 'ADVANCE', 'PAYMENT', 'DEDUCTION'
   amount        Float
   balance       Float    // Running balance
@@ -482,7 +482,7 @@ model EmployeeLedger {
 
 model FuelPurchase {
   id            String   @id @default(dbgenerated("gen_random_uuid()"))
-  date          DateTime @db.Timestamptz
+  date          DateTime
   fuelType      String   @default("DIESEL") @map("fuel_type") // DIESEL, PETROL
   pricePerLitre Float?   @map("price_per_litre")
   qtyLitre      Float?   @map("qty_litre")
@@ -634,7 +634,7 @@ model WeighbridgeTicket {
 model MaintenanceRecord {
   id             String   @id @default(dbgenerated("gen_random_uuid()"))
   vehicleId      String   @map("vehicle_id")
-  date           DateTime @db.Timestamptz
+  date           DateTime
   engineHours    Float    @map("engine_hours")
   serviceType    String   @map("service_type")
   description    String?

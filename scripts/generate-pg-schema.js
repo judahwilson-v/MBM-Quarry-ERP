@@ -71,7 +71,7 @@ function generate() {
     process.exit(1);
   }
 
-  const input = fs.readFileSync(inputPath, 'utf-8');
+  const input = fs.readFileSync(inputPath, 'utf-8').replace(/\r\n/g, '\n');
   const lines = input.split('\n');
 
   const outputLines = [];
@@ -103,7 +103,7 @@ function generate() {
 
   const output = HEADER + '\n' + outputLines.join('\n');
   if (process.argv.includes('--check')) {
-    const existing = fs.existsSync(outputPath) ? fs.readFileSync(outputPath, 'utf-8') : null;
+    const existing = fs.existsSync(outputPath) ? fs.readFileSync(outputPath, 'utf-8').replace(/\r\n/g, '\n') : null;
     if (existing !== output) {
       console.error('❌ PostgreSQL schema is stale. Run node scripts/generate-pg-schema.js and commit prisma/schema_pg.prisma.');
       process.exit(1);

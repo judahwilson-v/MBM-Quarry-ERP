@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 
 const root = path.resolve(__dirname, '..');
-const sha256 = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+const sha256 = (file) => crypto.createHash('sha256').update(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n')).digest('hex');
 const list = (directory, matcher) => fs.existsSync(directory)
   ? fs.readdirSync(directory).filter(matcher).sort()
   : [];
@@ -36,7 +36,7 @@ const manifest = {
 const output = path.join(root, 'supabase', 'release-manifest.json');
 const serialized = `${JSON.stringify(manifest, null, 2)}\n`;
 if (process.argv.includes('--verify')) {
-  if (!fs.existsSync(output) || fs.readFileSync(output, 'utf8') !== serialized) {
+  if (!fs.existsSync(output) || fs.readFileSync(output, 'utf8').replace(/\r\n/g, '\n') !== serialized) {
     throw new Error('Release manifest is stale. Run node scripts/generate-release-manifest.js and commit the result.');
   }
   console.log('Release manifest integrity verified.');
