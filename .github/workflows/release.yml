@@ -37,11 +37,16 @@ jobs:
       # then point at MBM-Quarry-ERP-updates for all future versions.
 
       - name: Create Draft Release on updates repo
+        shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
         run: |
-          $null = gh release view ${{ github.ref_name }} --repo judahwilson-v/MBM-Quarry-ERP-updates 2>&1
-          if ($LASTEXITCODE -eq 0) {
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          gh release view ${{ github.ref_name }} --repo judahwilson-v/MBM-Quarry-ERP-updates *> $null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $prevEap
+          if ($exists) {
             Write-Host "Found pre-existing release for ${{ github.ref_name }} on updates repo. Deleting it first..."
             gh release delete ${{ github.ref_name }} --yes --repo judahwilson-v/MBM-Quarry-ERP-updates
           }
@@ -53,22 +58,48 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
 
-      - name: Ensure Blockmap Asset Is Uploaded
+      - name: Stage Hyphenated Release Assets
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP "release-assets"
+          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          Get-ChildItem release-v2\*.exe, release-v2\*.blockmap, release-v2\latest.yml | ForEach-Object {
+            $hyphenName = $_.Name -replace ' ', '-'
+            Copy-Item $_.FullName (Join-Path $stage $hyphenName) -Force
+            Write-Host "Staged $hyphenName"
+          }
+
+      - name: Ensure Blockmap Asset Is Uploaded (updates repo)
+        shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
-        run: gh release upload ${{ github.ref_name }} (Get-Item release-v2\*.blockmap).FullName --clobber --repo judahwilson-v/MBM-Quarry-ERP-updates
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP "release-assets"
+          Get-ChildItem "$stage\*.blockmap" | ForEach-Object {
+            gh release upload ${{ github.ref_name }} $_.FullName --clobber --repo judahwilson-v/MBM-Quarry-ERP-updates
+          }
 
       - name: Verify Release Artifacts (updates repo)
+        shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
         run: |
           $assets = gh release view ${{ github.ref_name }} --json assets --jq ".assets[].name" --repo judahwilson-v/MBM-Quarry-ERP-updates
           Write-Host "Verified Assets in Release (MBM-Quarry-ERP-updates):"
           $assets
-          # Fail the workflow if latest.yml is missing
-          $hasLatestYml = $assets | Select-String -Pattern "latest.yml"
-          if (-not $hasLatestYml) {
-            Write-Error "FATAL: latest.yml is missing from the release! Auto-update will not work."
+          if (-not ($assets -contains 'latest.yml')) {
+            Write-Error "FATAL: latest.yml is missing from MBM-Quarry-ERP-updates!"
+            exit 1
+          }
+          $ymlUrlLine = Get-Content release-v2\latest.yml | Select-String -Pattern '^\s*path:\s*(.+)$' | Select-Object -First 1
+          $expectedExe = if ($ymlUrlLine) { $ymlUrlLine.Matches[0].Groups[1].Value.Trim() } else { "" }
+          if (-not $expectedExe -or -not ($assets -contains $expectedExe)) {
+            Write-Error "FATAL: Expected installer '$expectedExe' referenced by latest.yml is missing from MBM-Quarry-ERP-updates!"
+            exit 1
+          }
+          if (-not ($assets -contains "$expectedExe.blockmap")) {
+            Write-Error "FATAL: Blockmap '$expectedExe.blockmap' is missing from MBM-Quarry-ERP-updates!"
             exit 1
           }
 
@@ -84,11 +115,16 @@ jobs:
       # Remove this entire section after v2.5.0 ships (Stage 3 / P7.3).
 
       - name: Create Legacy Transition Release (MBM-Quarry-ERP)
+        shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $null = gh release view ${{ github.ref_name }} 2>&1
-          if ($LASTEXITCODE -eq 0) {
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          gh release view ${{ github.ref_name }} *> $null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $prevEap
+          if ($exists) {
             Write-Host "Found pre-existing legacy release for ${{ github.ref_name }}. Deleting it first..."
             gh release delete ${{ github.ref_name }} --yes
           }
@@ -96,11 +132,28 @@ jobs:
           gh release create ${{ github.ref_name }} --draft --title "Release ${{ github.ref_name }}" --notes "### Release ${{ github.ref_name }}`n`nThis is a transition release. Future updates will come from [MBM-Quarry-ERP-updates](https://github.com/judahwilson-v/MBM-Quarry-ERP-updates/releases)."
 
       - name: Attach Artifacts to Legacy Release
+        shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          Get-ChildItem release-v2\*.exe, release-v2\*.blockmap, release-v2\*.yml | ForEach-Object {
+          $stage = Join-Path $env:RUNNER_TEMP "release-assets"
+          Get-ChildItem "$stage\*" | ForEach-Object {
             gh release upload ${{ github.ref_name }} $_.FullName --clobber
+          }
+
+      - name: Verify Legacy Transition Artifacts (MBM-Quarry-ERP)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $assets = gh release view ${{ github.ref_name }} --json assets --jq ".assets[].name"
+          Write-Host "Verified Assets in Legacy Release (MBM-Quarry-ERP):"
+          $assets
+          $ymlUrlLine = Get-Content release-v2\latest.yml | Select-String -Pattern '^\s*path:\s*(.+)$' | Select-Object -First 1
+          $expectedExe = if ($ymlUrlLine) { $ymlUrlLine.Matches[0].Groups[1].Value.Trim() } else { "" }
+          if (-not ($assets -contains 'latest.yml') -or -not ($assets -contains $expectedExe) -or -not ($assets -contains "$expectedExe.blockmap")) {
+            Write-Error "FATAL: Missing latest.yml, $expectedExe, or $expectedExe.blockmap on legacy MBM-Quarry-ERP release!"
+            exit 1
           }
 
       - name: Publish Legacy Transition Release

@@ -16,10 +16,10 @@ last_updated: "2026-11-29"
 
 ## 1. Current State Summary
 
-- **Repo & Branch**: `E:\project\MBM1` on `remediation/v2.5-release-prep` (version `2.4.8`, build stamp `v2.4.8 at 2026-11-29 00:42`).
+- **Repo & Branch**: `E:\project\MBM1` on `main` + `remediation/v2.5-release-prep` (version `2.5.0`, transition release `v2.5.0` dual-published per P7.2 Stage 2).
 - **Live Cloud (`MBM1`, `slgkzhchczgvfhryejqu`)**: Deny-default RLS (`36/36` tables), `001`–`009` + Phase 2/3/5 + `20261129000000_website_views_exclude_voided.sql` applied; QA test data scrubbed and pre-QA baseline restored (`1` sale `₹3,990`, `6` boulders, `0` expenses, `ROCK` stock `562`).
-- **Live Owner Dashboard (`https://mbm-owner-dashboard.vercel.app`)**: Deployed on Production at `8dd039b` (`repair/review-mbm-2026-11-10`, `AY2eyhYNMn6uwWUmAG3iBMEFUWTc`); verified `/` (`Cloud reachable`), `/sales?date=2026-07-04` (`₹3,990.00`), `/boulder?date=2026-08-14` (`222.0` qty), `/approvals` Q2 write-back, `/api/owner/session` + `/api/owner/dashboard`, and `/customer/*` closed.
-- **Rebuilt Installer (`release-v2/`)**: `MBM Quarry V2 Setup 2.4.8.exe` (`190,168,881` bytes, `app-update.yml -> judahwilson-v/MBM-Quarry-ERP-updates`, `0` leaked `.env*`/`*.db*`/`sync-credentials.enc`).
+- **Live Owner Dashboard (`https://mbm-owner-dashboard.vercel.app`)**: Deployed on Production at `8dd039b` (`main` synced at `27393ab` with `repair/review-mbm-2026-11-10`); verified `/` (`Cloud reachable`), `/sales?date=2026-07-04` (`₹3,990.00`), `/boulder?date=2026-08-14` (`222.0` qty), `/approvals` Q2 write-back, `/api/owner/session` + `/api/owner/dashboard`, and `/customer/*` closed.
+- **Updates Pipeline & Installer (`v2.5.0`)**: `.github/workflows/release.yml` fixes hyphenated asset names (`MBM-Quarry-V2-Setup-2.5.0.exe`, `.blockmap`, `latest.yml`) for `judahwilson-v/MBM-Quarry-ERP-updates` + legacy transition `judahwilson-v/MBM-Quarry-ERP`.
 
 ---
 
@@ -43,11 +43,9 @@ last_updated: "2026-11-29"
 
 ## 3. Open Items & Immediate Next Steps
 
-1. **Sync `MBM-Owner-Dashboard` `main` Branch (housekeeping)**:
-   - Production on Vercel currently serves `repair/review-mbm-2026-11-10` @ `8dd039b`; open/merge PR into `MBM-Owner-Dashboard` `main` (currently `1e67e34`) before enabling any future `main` pushes.
-2. **Execute P7.1 / P7.3 / P7.4 Physical Hardware & Business Sign-Offs**:
-   - Install `release-v2\MBM Quarry V2 Setup 2.4.8.exe` on a spare Windows PC for P7.1 runtime QA (first-run `/setup`, DPAPI storage, offline->online sync, backup/restore, auto-updater check).
-   - Run P7.2/P7.3 release flow (`v2.5.0` transition -> `v2.5.1` auto-update check -> make `MBM-Quarry-ERP` private).
+1. **Execute P7.1 / P7.3 / P7.4 Physical Hardware & Business Sign-Offs**:
+   - Install `v2.5.0` (`MBM-Quarry-V2-Setup-2.5.0.exe` or auto-update from `v2.4.8`) on a spare Windows PC for P7.1 runtime QA (first-run `/setup`, DPAPI storage, offline->online sync, backup/restore, `app-update.yml -> MBM-Quarry-ERP-updates`).
+   - Run **P7.3 Stages 3–4**: remove legacy dual-attach block from `.github/workflows/release.yml`, ship proof `v2.5.1` purely from `MBM-Quarry-ERP-updates`, confirm spare PC auto-updates from `v2.5.0 -> v2.5.1`, then flip `MBM-Quarry-ERP` private.
    - Obtain accountant GST sign-off (`R5-04`), clean `MBM1` dummy seed data with verified backup, import `99` unique vehicles, enroll Palakkad workstation (`palakkad-main`), and rotate temporary PATs/QA passwords.
 
 > **Environment Reminders**: MinGit portable at `C:\Users\User\AppData\Local\MinGit\cmd` (`$env:PATH = "$env:LOCALAPPDATA\MinGit\cmd;$env:PATH"`). PowerShell ExecutionPolicy blocks `npm.ps1` — use `cmd /c "npm ..."`. Local stray `prisma/local.db*` and `.env*` inside `.next/standalone` must remain absent (`scripts/validate-build.js`).

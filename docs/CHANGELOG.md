@@ -1,5 +1,11 @@
 # MBM Quarry ERP — Changelog
 
+## v2.5.0 — Security Hardening, R5 Financial Integrity, Live Approval Bridge & Updates Split (2026-11-29)
+- **Updates Channel Transition (P7.2)**: Switched `app-update.yml` publish target to `judahwilson-v/MBM-Quarry-ERP-updates` while dual-publishing `v2.5.0` to `MBM-Quarry-ERP` so `v2.4.8` clients upgrade cleanly without 404 filename mismatches.
+- **Identity & DPAPI Enrollment (P2.6 / P3.5)**: Replaced static shared pins with per-user scrypt `AppUser`/`AuthSession` identity (`EMP1`/`EMP2` workers, `JUDAH`/`VIJAI`/`AJAI` owners), DPAPI-encrypted `MBM_SYNC_*` storage (`sync-credentials.enc`), and zero bundled `local.db`/`.env*`/private vehicle seeds in builds or installers.
+- **Schema & Sync Hardening (P1–P4)**: Added additive migrations `001`–`009`, SQLite `PRAGMA busy_timeout = 5000` (`$queryRawUnsafe`), quarry site-lock verification (`quarry_site_id`), DMMF scalar push filtering, `inventory_stock` `material_name` merge resolution, and Supabase deny-default RLS (`36/36` tables).
+- **Financial Policies & Live Owner Dashboard Bridge (P3 / P5 / P6)**: Enforced integer-paise arithmetic, `R5-01` weekly archival, `R5-02` over-collection advances, `R5-03` compensating `VOID` reversals (`website_outgoing_sales` excludes `voided_at IS NOT NULL`), and end-to-end verified `ChangeRequest` approval write-back with `https://mbm-owner-dashboard.vercel.app`.
+
 ## v2.4.7 — Database & Synchronization Overhaul (2026-08-28)
 - **Transactional Outbox Engine (Phases 4–5)**: Replaced fragile audit-log CDC synchronization with an ACID-compliant transactional outbox pattern (`sync_outbox_events`). Every business write atomically enqueues an immutable outbox event inside the same SQLite transaction, eliminating lost sync records, shadow mutations, and race conditions.
 - **Idempotent Cloud RPC Ingestion**: Built server-side `apply_outbox_event()` PostgreSQL RPC with durable event deduplication (`sync_event_inbox`), ensuring retry attempts and interrupted network reconnections never create duplicate records or conflict corruptions.

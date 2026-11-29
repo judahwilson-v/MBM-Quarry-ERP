@@ -95,8 +95,7 @@ last_updated: "2026-11-29"
 
 ## 7. Remaining User / Physical Hardware Actions Before Full Production Cutover
 
-1. **Sync `MBM-Owner-Dashboard` `main` Branch (optional housekeeping)**: Merge `repair/review-mbm-2026-11-10` (`8dd039b`) into `MBM-Owner-Dashboard` `main` (Vercel Production already serves `8dd039b`).
-2. **P7.1 Clean Spare Windows PC / VM Runtime QA**: Install `MBM Quarry V2 Setup 2.4.8.exe` on a spare Windows machine, verify first-run `/setup` DPAPI enrollment, `MBM-desktop-sync`, print preview, backup/restore, and update check.
+1. **P7.1 Clean Spare Windows PC / VM Runtime QA (`v2.5.0`)**: Install `MBM-Quarry-V2-Setup-2.5.0.exe` (or upgrade `v2.4.8 -> v2.5.0`) on a spare Windows machine, verify first-run `/setup` DPAPI enrollment, `MBM-desktop-sync`, print preview, backup/restore, and `app-update.yml -> MBM-Quarry-ERP-updates`.
 3. **P7.3 Stages 3–4 (After P7.1/P7.2)**: Publish proof `v2.5.1` to `MBM-Quarry-ERP-updates`, confirm spare PC `electron-updater` upgrades cleanly, then flip `MBM-Quarry-ERP` private.
 4. **P7.4 Palakkad Clean-Start & Cutover**: Accountant GST approval (`R5-04`), clean dummy pre-launch data in `MBM1` with pre-backup, import 99 unique vehicles (`BusinessPrivate`), enroll Palakkad PC (`palakkad-main`).
 5. **Rotate Temporary GitHub PAT / QA Passwords** used during remediation before handover.
