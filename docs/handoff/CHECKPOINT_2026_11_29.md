@@ -17,10 +17,10 @@ last_updated: "2026-11-29"
 
 | Surface | Branch / Identifier | Status |
 | :--- | :--- | :--- |
-| **Desktop Repo** | `E:\project\MBM1` (`remediation/v2.5-release-prep`) | Pre-commit with P6.2 code, SQL migration, manifest & doc updates |
-| **Owner Dashboard Repo** | `E:\project\mbm-dashboard` (`repair/review-mbm-2026-11-10`) | Clean working tree (`vercel.json` disables auto-deploy on push) |
+| **Desktop Repo** | `E:\project\MBM1` (`remediation/v2.5-release-prep`, `ae05a7d` CI green) | Committed, pushed, GitHub Actions CI passed (`46180478338`, `46180471858`) |
+| **Owner Dashboard Repo** | `E:\project\mbm-dashboard` (`repair/review-mbm-2026-11-10`, `8dd039b`) | P1 `dayBounds`/void-label fix committed, pushed, and promoted to Vercel Production |
 | **Live Supabase Project** | `MBM1` (`slgkzhchczgvfhryejqu`, `https://slgkzhchczgvfhryejqu.supabase.co`) | Baseline restored cleanly post-QA; `website_outgoing_sales` excludes `voided_at IS NOT NULL` |
-| **Live Owner Dashboard** | `https://mbm-owner-dashboard.vercel.app` | Live against `MBM1`; verified login (`VIJAI`), `/`, `/sales`, `/boulder`, `/approvals` |
+| **Live Owner Dashboard** | `https://mbm-owner-dashboard.vercel.app` (`8dd039b`) | Live Production (`AY2eyhYNMn6uwWUmAG3iBMEFUWTc`); verified UI date filters, `/approvals`, `/api/owner/*`, and sign-out |
 | **Public Updates Repo** | `https://github.com/judahwilson-v/MBM-Quarry-ERP-updates` | P7.2 Stages 1–2 configured (`app-update.yml` targets this repo, `releaseType: draft`) |
 
 ---
@@ -63,15 +63,16 @@ last_updated: "2026-11-29"
 
 ---
 
-## 5. Discovered P1 Owner Dashboard Defects (Out of Desktop Build — Ready to Fix When Vercel Session Available)
+## 5. Owner Dashboard P1 Fix & Live Vercel Production Verification (`8dd039b` — COMPLETED)
 
-During real UI QA on `https://mbm-owner-dashboard.vercel.app`, two Owner Dashboard defects were observed and diagnosed:
-
-1. **Overview `Today's Sales` showed `₹0.00` for IST-midnight sales (`E:\project\mbm-dashboard\src\lib\erp-read-contract.ts`)**:
-   - **Root Cause**: Desktop `saveSale` / `saveIncomingBoulder` persist `sale_date` / `date` as IST-midnight UTC timestamps (`2026-11-28T18:30:00.000Z`, stored in Postgres `TIMESTAMP WITHOUT TIME ZONE` as `2026-11-28 18:30:00`). `dayBounds(date)` and `monthStart` pass `+05:30` strings (`2026-11-29T00:00:00+05:30`) to PostgREST; Postgres discards `+05:30` when casting a literal to `TIMESTAMP WITHOUT TIME ZONE`, evaluating `>= 2026-11-29 00:00:00` and missing all same-day IST-midnight sales/boulders (verified directly via REST: `+05:30` returned `[]`, UTC ISO `2026-11-28T18:30:00.000Z..2026-11-29T18:30:00.000Z` returned the sale).
-   - **Fix Needed**: Convert `dayBounds` and `monthStart` in `E:\project\mbm-dashboard\src\lib\erp-read-contract.ts` to UTC ISO bounds via `new Date(...).toISOString()` (updating `tests/cross-app-contract.test.mts`), push `repair/review-mbm-2026-11-10`, and trigger a Vercel Production redeploy (auto-deploy on push is disabled in `vercel.json`, and Vercel dashboard session needs re-login).
-2. **`/approvals` Void Request Label & JSON Wrap (`E:\project\mbm-dashboard\src\lib\approvals\format.ts`)**:
-   - `format.ts:3` checks `operation === 'delete_sale'` while ERP sends `operation === 'delete'`, so void requests render `"Request needing app review"` instead of `"Sale removal request"` (and long raw JSON payloads cause horizontal overflow). Functionality/RPC approval works normally.
+1. **UTC ISO Query Bounds for Postgres `TIMESTAMP WITHOUT TIME ZONE` (`E:\project\mbm-dashboard\src\lib\erp-read-contract.ts`)**:
+   - Converted `dayBounds(date)` and `monthStart` in `loadOwnerOverview` to emit canonical UTC ISO instants via `new Date(...).toISOString()` (`2026-11-08T18:30:00.000Z`..`2026-11-09T18:30:00.000Z`), matching Desktop `parseBusinessDate()` timestamps so Postgres never drops `+05:30` and excludes same-day IST-midnight sales/boulders.
+2. **`/approvals` Void Label & Readable Diff (`E:\project\mbm-dashboard\src\lib\approvals\format.ts`)**:
+   - Mapped both `'delete'` and `'delete_sale'` to `'Sale removal request'` and formatted JSON delete snapshots (`Quantity: ... · Amount: ₹... · Credit: ₹... → Void / Remove`) to avoid horizontal overflow.
+3. **Tests, Build & Live Production Deployment**:
+   - Ran `npx tsc --noEmit`, `npx eslint src` (`0` errors; pre-existing lint errors exist only in `tests/`), `npm run test:contract` (`26` cohesive checks passed), `npm run test:approvals` (`16` tests passed), `tests/owner-login` Vitest (`19` tests passed), and `npm run build` (`Next.js 16.3.0`).
+   - Pushed `8dd039b` on `repair/review-mbm-2026-11-10` and promoted it to Vercel Production (`AY2eyhYNMn6uwWUmAG3iBMEFUWTc`).
+   - Verified live on `https://mbm-owner-dashboard.vercel.app`: `/sales?date=2026-07-04` returns `1 record loaded` (`Dummy Party 1`, `₹3,990.00`), `/boulder?date=2026-08-14` returns `1 record loaded` (`ROCK`, `222.00`, `₹5,772.00`), `GET /` unauthenticated -> `307 /login`, `POST /api/owner/session` (`200`), `GET /api/owner/dashboard` (`200` / `401` on invalid or missing token), and `DELETE /api/owner/session` (`200 {"signedOut":true}`).
 
 ---
 
@@ -94,7 +95,7 @@ During real UI QA on `https://mbm-owner-dashboard.vercel.app`, two Owner Dashboa
 
 ## 7. Remaining User / Physical Hardware Actions Before Full Production Cutover
 
-1. **Fix & Redeploy `MBM-Owner-Dashboard` P1 `dayBounds` UTC-ISO query bug** (sign into Vercel, deploy updated `repair/review-mbm-2026-11-10`, verify Overview `Today's Sales`).
+1. **Sync `MBM-Owner-Dashboard` `main` Branch (optional housekeeping)**: Merge `repair/review-mbm-2026-11-10` (`8dd039b`) into `MBM-Owner-Dashboard` `main` (Vercel Production already serves `8dd039b`).
 2. **P7.1 Clean Spare Windows PC / VM Runtime QA**: Install `MBM Quarry V2 Setup 2.4.8.exe` on a spare Windows machine, verify first-run `/setup` DPAPI enrollment, `MBM-desktop-sync`, print preview, backup/restore, and update check.
 3. **P7.3 Stages 3–4 (After P7.1/P7.2)**: Publish proof `v2.5.1` to `MBM-Quarry-ERP-updates`, confirm spare PC `electron-updater` upgrades cleanly, then flip `MBM-Quarry-ERP` private.
 4. **P7.4 Palakkad Clean-Start & Cutover**: Accountant GST approval (`R5-04`), clean dummy pre-launch data in `MBM1` with pre-backup, import 99 unique vehicles (`BusinessPrivate`), enroll Palakkad PC (`palakkad-main`).
