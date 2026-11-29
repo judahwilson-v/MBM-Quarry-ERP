@@ -100,6 +100,10 @@ model OutgoingSale {
   paidTotal     Float    @default(0) @map("paid_total")
   remainingCredit Float  @default(0) @map("remaining_credit")
   remarks       String?
+  voidedAt      DateTime? @map("voided_at")
+  voidReason    String?   @map("void_reason")
+  voidChangeRequestId String? @map("void_change_request_id")
+  archivedAt    DateTime? @map("archived_at")
   createdAt     DateTime @default(now()) @map("created_at")
   updatedAt     DateTime @updatedAt @map("updated_at")
 
@@ -112,6 +116,8 @@ model OutgoingSale {
   @@index([vehicleId])
   @@index([partyId])
   @@index([materialId])
+  @@index([voidedAt])
+  @@index([archivedAt])
   @@map("outgoing_sales")
 }
 
@@ -124,6 +130,8 @@ model FinancialEvent {
   entityId       String   @map("entity_id")
   schemaVersion  Int      @default(1) @map("schema_version")
   payload        Json
+  actorUserId    String?  @map("actor_user_id")
+  actorName      String?  @map("actor_name")
   createdAt      DateTime @default(now()) @map("created_at")
 
   @@index([correlationId])
@@ -256,6 +264,8 @@ model PartyCollection {
   bankPaid       Float    @default(0) @map("bank_paid")
   gPayPaid       Float    @default(0) @map("gpay_paid")
   totalAmount    Float    @map("total_amount")
+  advanceAmount  Float    @default(0) @map("advance_amount")
+  refundAmount   Float    @default(0) @map("refund_amount")
   remarks        String?
   sourceEventId  String   @unique @map("source_event_id")
   createdAt      DateTime @default(now()) @map("created_at")
@@ -372,12 +382,14 @@ model DayBookEntry {
 }
 
 model AuditLog {
-  id         String   @id @default(cuid())
-  entityName String   @map("entity_name")
-  entityId   String   @map("entity_id")
-  action     String
-  payload    String?
-  createdAt  DateTime @default(now()) @map("created_at")
+  id          String   @id @default(cuid())
+  entityName  String   @map("entity_name")
+  entityId    String   @map("entity_id")
+  action      String
+  payload     String?
+  actorUserId String?  @map("actor_user_id")
+  actorName   String?  @map("actor_name")
+  createdAt   DateTime @default(now()) @map("created_at")
 
   @@index([entityName, entityId])
   @@index([createdAt])
@@ -547,8 +559,10 @@ model GlobalSettings {
   // Feature Flags
   enableWeighbridge      Boolean  @default(false) @map("enable_weighbridge")
   enableFleetMaintenance Boolean  @default(false) @map("enable_fleet_maintenance")
-  enableCustomerPortal   Boolean  @default(false) @map("enable_customer_portal")
-  enableCreditLocks      Boolean  @default(false) @map("enable_credit_locks")
+  enableCustomerPortal       Boolean  @default(false) @map("enable_customer_portal")
+  enableCreditLocks          Boolean  @default(false) @map("enable_credit_locks")
+  highValueApprovalThreshold Float?   @map("high_value_approval_threshold")
+  quarrySiteId               String?  @default("palakkad-main") @map("quarry_site_id")
   
   updatedAt              DateTime @updatedAt @map("updated_at")
 
@@ -661,4 +675,74 @@ model VehicleStats {
   vehicle        Vehicle  @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
 
   @@map("vehicle_stats")
+}
+
+model AppUser {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  pinHash   String   @map("pin_hash")
+  pinSalt   String   @map("pin_salt")
+  role      String   @default("worker")
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  sessions AuthSession[]
+
+  @@map("app_users")
+}
+
+model AuthSession {
+  id        String   @id @default(cuid())
+  userId    String   @map("user_id")
+  token     String   @unique
+  createdAt DateTime @default(now()) @map("created_at")
+  expiresAt DateTime @map("expires_at")
+
+  user AppUser @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("auth_sessions")
+}
+
+model AppMeta {
+  key   String @id
+  value String
+
+  @@map("app_meta")
+}
+
+// Edit/delete request-approval trail. LOCAL-ONLY by design (like the identity
+// tables): excluded from sync-map and remote DDL generators. One immutable
+// append-only row per request; decided rows are never rewritten. The FULL56
+// proof wires only operation "edit_remarks" on OutgoingSale; monetary edits
+// and deletes stay gated policy work.
+model ChangeRequest {
+  id              String    @id @default(cuid())
+  idempotencyKey  String    @unique @map("idempotency_key")
+  entityName      String    @map("entity_name")
+  entityId        String    @map("entity_id")
+  operation       String
+  originalValue   String?   @map("original_value")
+  proposedValue   String?   @map("proposed_value")
+  reason          String
+  status          String    @default("PENDING") // PENDING | APPLIED | REJECTED | CANCELLED | CONFLICT
+  requestedById   String?   @map("requested_by_id")
+  requestedByName String    @map("requested_by_name")
+  decidedById     String?   @map("decided_by_id")
+  decidedByName   String?   @map("decided_by_name")
+  decisionNote    String?   @map("decision_note")
+  appliedAuditId  String?   @map("applied_audit_id")
+  // FULL57: canonical fingerprint of the target record's business state at
+  // filing time (SHA-256 hex). State-drift guard only - it is NOT
+  // change-since-request (ABA) detection and not full concurrency control.
+  // NULL on requests filed before this column existed; those fail closed.
+  recordFingerprint String? @map("record_fingerprint")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  decidedAt       DateTime? @map("decided_at")
+  appliedAt       DateTime? @map("applied_at")
+
+  @@index([entityName, entityId])
+  @@index([status])
+  @@map("change_requests")
 }

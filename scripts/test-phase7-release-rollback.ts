@@ -24,7 +24,8 @@ import { getDetailedSyncHealth } from "../src/lib/sync/sync-health";
 
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "mbm-phase7-"));
 const dbPath = path.join(tempRoot, "release_test.db");
-const db = new PrismaClient({ datasources: { db: { url: `file:${dbPath.replace(/\\/g, "/")}` } } });
+process.env.DATABASE_URL = `file:${dbPath.replace(/\\/g, "/")}`;
+const db = new PrismaClient({ datasources: { db: { url: process.env.DATABASE_URL } } });
 
 async function main() {
   console.log("===============================================================================");
@@ -99,7 +100,8 @@ async function main() {
     assert.equal(fs.existsSync(manifestPath), true, "Release manifest exists");
     const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
     assert.equal(manifest.version, 1, "Manifest schema version matches 1");
-    assert.equal(manifest.sqlite.latestMigration, "005_outbox_foundation", "Latest SQLite migration matches 005");
+    const latestExpected = ALL_MIGRATIONS[ALL_MIGRATIONS.length - 1]!.id;
+    assert.equal(manifest.sqlite.latestMigration, latestExpected, `Latest SQLite migration matches ${latestExpected}`);
     assert.equal(typeof manifest.prismaSchemaChecksum, "string", "Manifest contains valid Prisma schema checksum");
     assert.equal(typeof manifest.prismaPostgresSchemaChecksum, "string", "Manifest contains valid PG schema checksum");
     console.log(`✅ 5. Release Manifest Checksum Verified (Latest SQLite: ${manifest.sqlite.latestMigration}, Schema Checksum: ${manifest.prismaSchemaChecksum.slice(0, 12)}...)`);

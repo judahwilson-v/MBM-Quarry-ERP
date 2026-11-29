@@ -1,9 +1,11 @@
 export type FinancialEventType =
   | "SALE_CREATED"
+  | "SALE_VOIDED"
   | "DAY_BOOK_EXPENSE_CREATED"
   | "PARTY_COLLECTION_CREATED"
   | "PARTY_PAYMENT_CREATED"
   | "EXPENSE_CREATED"
+  | "EXPENSE_VOIDED"
   | "PARTY_COLLECTION_DELETED"
   | "PARTY_PAYMENT_DELETED";
 
@@ -11,6 +13,11 @@ export type FinancialEventEntityType = "Sale" | "DayBookExpense" | "PartyCollect
   | "PartyPayment" | "Expense";
 
 export type SaleFinancialEventPayload = {
+  // FULL73R: set only on a correction event - the eventId of the revision it
+  // supersedes. Absent/null on the original sale event. Replay, rebuild and
+  // sync use this marker, never clock or insertion order, to pick the current
+  // revision.
+  supersedesEventId?: string | null;
   saleId: string;
   bookNumber: number | null;
   pageNumber: number | null;
@@ -47,6 +54,10 @@ export type DayBookExpensePayload = {
   dayBookId: string;
   businessDate: string;
   expenseType: "DIESEL" | "LABOUR" | "REPAIRS" | "LOADING" | "MISCELLANEOUS";
+  sourceKind?: "MANUAL_CASH" | "BOULDER_IMMEDIATE";
+  sourceEntityId?: string;
+  paymentMode?: "CASH";
+  paymentBreakdown?: { cashPaid: number; bankPaid: number; gPayPaid: number };
   amount: number;
   description: string | null;
 };
@@ -59,12 +70,15 @@ export type PartyCollectionPayload = {
   bankPaid: number;
   gPayPaid: number;
   totalAmount: number;
+  advanceAmount?: number;
+  refundAmount?: number;
   remarks: string | null;
 };
 
 
 
 export type ExpensePayload = {
+  supersedesEventId?: string | null;
   expenseDate: string;
   expenseType: string;
   amount: number;
@@ -94,5 +108,7 @@ export type FinancialEventInput = {
   entityType: FinancialEventEntityType;
   entityId: string;
   schemaVersion?: number;
+  actorUserId?: string | null;
+  actorName?: string | null;
   payload: FinancialEventPayload;
 };

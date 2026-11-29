@@ -8,8 +8,8 @@ import { triggerAutoSync } from "@/lib/sync/auto-sync";
 import { enqueueOutboxEvent } from "@/lib/sync/outbox";
 import { writeAuditEvent } from "@/lib/domain";
 import { emitFinancialEvent } from "@/lib/domain/financial-events";
-import { projectDayBookExpense, recalculateDayBook } from "@/lib/domain/daybook";
-import { verifyEditPassword } from "@/app/actions/auth";
+import { projectDayBookExpense, recalculateDayBook, getOrCreateDayBook } from "@/lib/domain/daybook";
+import { verifyEditPassword, requireActor } from "@/app/actions/auth";
 import { sanitizeError } from "@/lib/utils/sanitize-error";
 
 export type EmployeeCreditInput = {
@@ -123,11 +123,9 @@ export async function deleteEmployeeCredit(id: string, pin?: string) {
       const before = await tx.employeeCredit.findUnique({ where: { id } });
       if (!before) return;
       await tx.employeeCredit.delete({ where: { id } });
-      try {
-        await writeAuditEvent(tx, { entityName: "EmployeeCredit", entityId: id, action: "delete", role: "system", before });
-      } catch (e) {
-        console.warn("Failed to write audit event for employee credit:", e);
-      }
+      // 9bu F-4: fail-closed audit — if the audit event cannot be written,
+      // the transaction rolls back and nothing is deleted.
+      await writeAuditEvent(tx, { entityName: "EmployeeCredit", entityId: id, action: "delete", role: "system", before });
     });
     return { success: true };
   } catch (error) {
@@ -157,22 +155,16 @@ export async function saveEmployee(input: any) {
     return serialize(await runTx(async (tx) => {
       const before = await tx.employee.findUnique({ where: { id: input.id } });
       const row = await tx.employee.update({ where: { id: input.id }, data });
-      try {
-        await writeAuditEvent(tx, { entityName: "Employee", entityId: row.id, action: "update", role: "system", before, after: row });
-      } catch (e) {
-        console.warn("Failed to write audit event for employee update:", e);
-      }
+      // 9bu F-4: fail-closed audit
+      await writeAuditEvent(tx, { entityName: "Employee", entityId: row.id, action: "update", role: "system", before, after: row });
       await enqueueOutboxEvent(tx, { entityType: "Employee", entityId: row.id, operation: "update", payload: row });
       return row;
     }));
   } else {
     return serialize(await runTx(async (tx) => {
       const row = await tx.employee.create({ data });
-      try {
-        await writeAuditEvent(tx, { entityName: "Employee", entityId: row.id, action: "create", role: "system", after: row });
-      } catch (e) {
-        console.warn("Failed to write audit event for employee create:", e);
-      }
+      // 9bu F-4: fail-closed audit
+      await writeAuditEvent(tx, { entityName: "Employee", entityId: row.id, action: "create", role: "system", after: row });
       await enqueueOutboxEvent(tx, { entityType: "Employee", entityId: row.id, operation: "create", payload: row });
       return row;
     }));
@@ -189,11 +181,9 @@ export async function deleteEmployee(id: string, pin?: string) {
       const before = await tx.employee.findUnique({ where: { id } });
       if (!before) return;
       await tx.employee.delete({ where: { id } });
-      try {
-        await writeAuditEvent(tx, { entityName: "Employee", entityId: id, action: "delete", role: "system", before });
-      } catch (e) {
-        console.warn("Failed to write audit event for employee:", e);
-      }
+      // 9bu F-4: fail-closed audit — if the audit event cannot be written,
+      // the transaction rolls back and nothing is deleted.
+      await writeAuditEvent(tx, { entityName: "Employee", entityId: id, action: "delete", role: "system", before });
       await enqueueOutboxEvent(tx, { entityType: "Employee", entityId: id, operation: "delete", payload: before });
     });
     return { success: true };
@@ -212,11 +202,21 @@ export type EmployeeLedgerInput = {
 };
 
 
-export async function saveEmployeeLedgerEntry(input: EmployeeLedgerInput) {
+export async function saveEmployeeLedgerEntry(input: EmployeeLedgerInput, sessionToken?: string | null) {
+  const actor = await requireActor(sessionToken);
+  const actorName = actor?.name ?? "system";
   const amount = parseNumber(input.amount, "Amount") || 0;
   const cashPaid = parseNumber(input.cashPaid, "Cash Paid", false) || 0;
   const date = parseDateInput(input.date);
-  
+  // A Day Book key is a date label at UTC midnight, not a local timestamp.
+  // Keep the employee/expense timestamp unchanged; never round-trip it through UTC
+  // to discover the label, which moves IST midnight into the previous date.
+  const businessDay = new Date(`${input.date}T00:00:00.000Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date) ||
+      Number.isNaN(businessDay.getTime()) || businessDay.toISOString().slice(0, 10) !== input.date) {
+    throw new Error("Date is invalid.");
+  }
+
   return serialize(await runTx(async (tx) => {
     const employee = await tx.employee.findUnique({ where: { id: input.employeeId } });
     if (!employee) throw new Error("Employee not found");
@@ -257,27 +257,12 @@ export async function saveEmployeeLedgerEntry(input: EmployeeLedgerInput) {
         eventType: "EXPENSE_CREATED",
         entityType: "Expense",
         entityId: expense.id,
+        actorUserId: actor?.id ?? null,
+        actorName,
         payload: { ...expense, expenseDate: date.toISOString() }
       });
 
-      const businessDateStr = date.toISOString().split("T")[0];
-      const day = new Date(`${businessDateStr}T00:00:00`);
-      let dayBook = await tx.dayBook.findUnique({ where: { businessDate: day } });
-      if (!dayBook) {
-        dayBook = await tx.dayBook.create({
-          data: {
-            businessDate: day,
-            openingCashBalance: 0,
-            openingBankBalance: 0,
-            cashSalesTotal: 0,
-            bankSalesTotal: 0,
-            gPaySalesTotal: 0,
-            expenseTotal: 0,
-            closingCashBalance: 0,
-            closingBankBalance: 0,
-          },
-        });
-      }
+      const dayBook = await getOrCreateDayBook(tx, input.date);
 
       const projected = projectDayBookExpense(financialEvent, dayBook.id);
       await tx.dayBookExpenseEntry.upsert({
@@ -288,6 +273,17 @@ export async function saveEmployeeLedgerEntry(input: EmployeeLedgerInput) {
       await recalculateDayBook(tx, dayBook);
     }
 
+    await writeAuditEvent(tx, {
+      entityName: "EmployeeLedger",
+      entityId: row.id,
+      action: "create",
+      role: actorName,
+      actorUserId: actor?.id ?? null,
+      actorName,
+      before: { employeeId: employee.id, balance: employee.balance },
+      after: { id: row.id, employeeId: employee.id, type: row.type, amount: row.amount, cashPaid, balance: newBalance },
+    });
+
     return row;
   }));
 }
@@ -295,11 +291,21 @@ export async function saveEmployeeLedgerEntry(input: EmployeeLedgerInput) {
 
 export async function getEmployeeLedger(employeeId: string) {
   const db = await getDb();
-  const rows = await db.employeeLedger.findMany({
-    where: { employeeId },
-    orderBy: [{ date: 'asc' }, { id: 'asc' }]
+  return db.$transaction(async (tx) => {
+    const employee = await tx.employee.findUnique({ where: { id: employeeId } });
+    const rows = await tx.employeeLedger.findMany({
+      where: { employeeId },
+      orderBy: [{ date: 'asc' }, { id: 'asc' }]
+    });
+    // Persisted row.balance is an insertion-time snapshot. Backdated rows make
+    // those snapshots unsuitable for a chronological statement. Derive the
+    // read model instead, preserving any balance not represented by these rows.
+    // Read both sources in one transaction and do not rewrite history or totals.
+    const delta = (row: typeof rows[number]) => row.type === 'SALARY' ? row.amount : -row.amount;
+    let balance = (employee?.balance ?? 0) - rows.reduce((sum, row) => sum + delta(row), 0);
+    return serialize(rows.map((row) => {
+      balance += delta(row);
+      return { ...row, balance };
+    }));
   });
-  return serialize(rows);
 }
-
-

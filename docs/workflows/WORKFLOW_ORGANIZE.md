@@ -44,7 +44,7 @@ For each file in the `docs/` tree, verify:
 
 | File | Check |
 |:---|:---|
-| `AI_INDEX.md` | Does the file registry match actual files on disk? |
+| `HOME.md` | Does the file registry match actual active files on disk? |
 | `AI_HANDOFF.md` | Does the version match `package.json`? |
 | `CHANGELOG.md` | Is the latest version entry present? |
 | `DATABASE_MAP.md` | Does it match `prisma/schema.prisma`? |
@@ -80,7 +80,8 @@ If any fail → document findings, do NOT fix (unless explicitly asked to enter 
 ## Step 5 — Update Docs
 
 After cleanup:
-- [ ] Update `AI_INDEX.md` file registry if files were added/removed
+- [ ] Update `HOME.md` file registry if files were added/removed
+- [ ] Ensure `docs/archive/` has zero basename collisions with active docs (`YYYY-MM-DD_` prefix)
 - [ ] Update `KNOWN_BUGS.md` if bugs were resolved during cleanup
 - [ ] Update `CHANGELOG.md` if the cleanup is significant enough to note
 - [ ] Log the reorganization date in `AI_HANDOFF.md`

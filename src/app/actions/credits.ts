@@ -8,7 +8,8 @@ import { triggerAutoSync } from "@/lib/sync/auto-sync";
 import { writeAuditEvent } from "@/lib/domain";
 import { emitFinancialEvent } from "@/lib/domain/financial-events";
 import { recalculatePartyLedger } from "@/lib/domain/ledger/party-ledger-service";
-import { verifyEditPassword } from "@/app/actions/auth";
+import { getPartySummary } from "@/lib/domain/ledger/party-summary";
+import { verifyEditPassword, requireActor } from "@/app/actions/auth";
 import {
   validateWithSchema,
   PartyCollectionInputSchema,
@@ -18,11 +19,10 @@ import {
   OtherCreditInputSchema,
   DeleteOtherCreditSchema,
 } from "@/lib/validators/schemas";
+import { getOrCreateDayBook, recalculateDayBook } from "@/lib/domain/daybook";
 import { sanitizeError } from "@/lib/utils/sanitize-error";
-
-function roundMoney(value: number) {
-  return Math.round((value + Number.EPSILON) * 100) / 100;
-}
+import { businessTimestampForWrite } from "@/lib/domain/daybook/business-date";
+import { toPaise, fromPaise, roundMoney } from "@/lib/domain/money";
 
 const dateTimeKeys = new Set(["createdAt", "updatedAt", "saleDate", "date", "expectedDueDate"]);
 
@@ -61,17 +61,51 @@ async function runTx<T>(txFn: (tx: Prisma.TransactionClient) => Promise<T>): Pro
 
 export async function listPartyCreditSummary() {
   const db = await getDb();
-  const rows = await db.partyCredit.findMany({ orderBy: { partyName: "asc" } });
-  const summary = new Map<string, { partyName: string; totalCredit: number; truckCount: number }>();
+  const [creditSales, legacyRows] = await Promise.all([
+    db.outgoingSale.findMany({
+      where: { voidedAt: null, remainingCredit: { gt: 0 } },
+      select: { id: true, partyName: true, remainingCredit: true },
+    }),
+    db.partyCredit.findMany({
+      where: { status: { not: "voided" } },
+      orderBy: { partyName: "asc" },
+    }),
+  ]);
 
-  for (const row of rows) {
-    const current = summary.get(row.partyName) ?? { partyName: row.partyName, totalCredit: 0, truckCount: 0 };
-    current.totalCredit = roundMoney(current.totalCredit + row.amount);
+  const seenSaleIds = new Set<string>();
+  const summary = new Map<string, { partyName: string; totalCreditPaise: number; truckCount: number }>();
+
+  for (const sale of creditSales) {
+    seenSaleIds.add(sale.id);
+    const current = summary.get(sale.partyName) ?? {
+      partyName: sale.partyName,
+      totalCreditPaise: 0,
+      truckCount: 0,
+    };
+    current.totalCreditPaise += toPaise(sale.remainingCredit);
+    current.truckCount += 1;
+    summary.set(sale.partyName, current);
+  }
+
+  for (const row of legacyRows) {
+    if (row.saleId && seenSaleIds.has(row.saleId)) continue;
+    const current = summary.get(row.partyName) ?? {
+      partyName: row.partyName,
+      totalCreditPaise: 0,
+      truckCount: 0,
+    };
+    current.totalCreditPaise += toPaise(row.amount);
     current.truckCount += 1;
     summary.set(row.partyName, current);
   }
 
-  return Array.from(summary.values()).sort((a, b) => a.partyName.localeCompare(b.partyName));
+  return Array.from(summary.values())
+    .map((s) => ({
+      partyName: s.partyName,
+      totalCredit: fromPaise(s.totalCreditPaise),
+      truckCount: s.truckCount,
+    }))
+    .sort((a, b) => a.partyName.localeCompare(b.partyName));
 }
 
 
@@ -89,14 +123,13 @@ export async function listPartyCreditEntries(partyName: string) {
 }
 
 
+/**
+ * P3.3: Returns party collection summary using single-CTE SQL query.
+ * Eliminates the N+1 per-party loop. Returns { partyName, totalCredit, collected, outstanding }.
+ */
 export async function listPartyCollectionSummary() {
   const db = await getDb();
-  const parties = await db.party.findMany();
-  const summary = [];
-  for (const p of parties) {
-    summary.push({ partyName: p.partyName, outstanding: await getPartyOutstandingBalance(db, p.id) });
-  }
-  return summary;
+  return getPartySummary(db as any);
 }
 
 
@@ -112,8 +145,13 @@ export async function listPartyCollectionHistory(partyName: string) {
 }
 
 
-export async function savePartyCollection(input: any) {
+export async function savePartyCollection(input: any, sessionToken?: string) {
   try {
+    // Fail closed BEFORE any transactional work: once enrollment is complete a
+    // valid session is mandatory, and the refusal returns as a normal failure
+    // instead of an uncaught throw.
+    const actor = await requireActor(sessionToken);
+    const actorName = actor?.name ?? "system";
     const validated = validateWithSchema(PartyCollectionInputSchema, input);
     const partyName = validated.partyName.trim();
     const cashPaid = validated.cashPaid ?? 0;
@@ -121,13 +159,20 @@ export async function savePartyCollection(input: any) {
     const gPayPaid = validated.gPayPaid ?? 0;
     const totalAmount = roundMoney(cashPaid + bankPaid + gPayPaid);
     if (totalAmount <= 0) throw new Error("Collection amount must be greater than 0.");
-    const collectionDate = validated.collectionDate ? new Date(validated.collectionDate) : new Date();
+    const collectionDate = validated.collectionDate ? businessTimestampForWrite(validated.collectionDate) : new Date();
 
     return serialize(
       await runTx(async (tx: Prisma.TransactionClient) => {
         const party = await tx.party.findFirst({ where: { partyName: { equals: partyName } } });
         if (!party) throw new Error("Party not found.");
-        
+
+        const priorSummaries = await getPartySummary(tx);
+        const priorSummary = priorSummaries.find((s) => s.partyName === party.partyName);
+        const outstandingBeforePaise = Math.max(0, toPaise(priorSummary?.outstanding ?? 0));
+        const totalPaise = toPaise(totalAmount);
+        const advancePaise = Math.max(0, totalPaise - outstandingBeforePaise);
+        const advanceAmount = fromPaise(advancePaise);
+
         const collection = await tx.partyCollection.create({
           data: {
             partyId: party.id,
@@ -137,6 +182,8 @@ export async function savePartyCollection(input: any) {
             bankPaid,
             gPayPaid,
             totalAmount,
+            advanceAmount,
+            refundAmount: 0,
             remarks: validated.remarks ?? null,
             sourceEventId: "temp-" + Date.now() + "-" + Math.random(),
           }
@@ -155,6 +202,7 @@ export async function savePartyCollection(input: any) {
             bankPaid,
             gPayPaid,
             totalAmount,
+            advanceAmount,
             remarks: validated.remarks ?? null,
           },
         });
@@ -165,6 +213,11 @@ export async function savePartyCollection(input: any) {
         });
         
         await recalculatePartyLedger(tx, party.id);
+        const book=await getOrCreateDayBook(tx, (validated as any).collectionDate || (validated as any).paymentDate || new Date().toISOString());
+        await recalculateDayBook(tx,book);
+        // FULL53: a collection is a money entry - its creation is recorded with
+        // the acting worker, like every other money mutation.
+        await writeAuditEvent(tx, { entityName: "PartyCollection", entityId: collection.id, action: "create", role: actorName, after: collection });
         return financialEvent;
       }),
     );
@@ -173,17 +226,13 @@ export async function savePartyCollection(input: any) {
   }
 }
 
-async function getPartyOutstandingBalance(tx: Prisma.TransactionClient, partyId: string) {
-  const ledger = await tx.partyLedger.findFirst({
-    where: { partyId },
-    orderBy: [{ date: "desc" }, { createdAt: "desc" }]
-  });
-  return ledger ? ledger.balance : 0;
-}
-
-
-export async function savePartyPayment(input: any) {
+export async function savePartyPayment(input: any, sessionToken?: string) {
   try {
+    // Fail closed BEFORE any transactional work: once enrollment is complete a
+    // valid session is mandatory, and the refusal returns as a normal failure
+    // instead of an uncaught throw.
+    const actor = await requireActor(sessionToken);
+    const actorName = actor?.name ?? "system";
     const validated = validateWithSchema(PartyPaymentInputSchema, input);
     const partyName = validated.partyName.trim();
     const cashPaid = validated.cashPaid ?? 0;
@@ -191,7 +240,7 @@ export async function savePartyPayment(input: any) {
     const gPayPaid = validated.gPayPaid ?? 0;
     const totalAmount = roundMoney(cashPaid + bankPaid + gPayPaid);
     if (totalAmount <= 0) throw new Error("Payment amount must be greater than 0.");
-    const paymentDate = validated.paymentDate ? new Date(validated.paymentDate) : new Date();
+    const paymentDate = validated.paymentDate ? businessTimestampForWrite(validated.paymentDate) : new Date();
 
     return serialize(
       await runTx(async (tx: Prisma.TransactionClient) => {
@@ -235,6 +284,9 @@ export async function savePartyPayment(input: any) {
         });
         
         await recalculatePartyLedger(tx, party.id);
+        const book=await getOrCreateDayBook(tx, (validated as any).collectionDate || (validated as any).paymentDate || new Date().toISOString());
+        await recalculateDayBook(tx,book);
+        await writeAuditEvent(tx, { entityName: "PartyPayment", entityId: payment.id, action: "create", role: actorName, after: payment });
         return financialEvent;
       }),
     );
@@ -244,8 +296,13 @@ export async function savePartyPayment(input: any) {
 }
 
 
-export async function deletePartyCollection(id: string, pin?: string) {
+export async function deletePartyCollection(id: string, pin?: string, sessionToken?: string) {
   try {
+    // Fail closed BEFORE any transactional work: once enrollment is complete a
+    // valid session is mandatory, and the refusal returns as a normal failure
+    // instead of an uncaught throw.
+    const actor = await requireActor(sessionToken);
+    const actorName = actor?.name ?? "system";
     validateWithSchema(DeletePartyCollectionSchema, { id, pin });
     if (!pin) {
       throw new Error("Admin/Delete PIN is required to delete records.");
@@ -259,6 +316,7 @@ export async function deletePartyCollection(id: string, pin?: string) {
       const collection = await tx.partyCollection.findUnique({ where: { id } });
       if (!collection) return;
       await tx.partyCollection.delete({ where: { id } });
+      const affected=await getOrCreateDayBook(tx,collection.collectionDate);await recalculateDayBook(tx,affected);
       
       // Cascade delete events
       await tx.financialEvent.deleteMany({ where: { entityId: id } });
@@ -268,11 +326,9 @@ export async function deletePartyCollection(id: string, pin?: string) {
         if (p) await recalculatePartyLedger(tx, collection.partyId);
       }
 
-      try {
-        await writeAuditEvent(tx, { entityName: "PartyCollection", entityId: id, action: "delete", role: "system", before: collection });
-      } catch {
-        console.warn(`[Audit Log Warning] Failed to write audit event for PartyCollection deletion (ID: ${id})`);
-      }
+      // 9bu F-4: fail-closed audit — if the audit event cannot be written,
+      // the transaction rolls back and nothing is deleted.
+      await writeAuditEvent(tx, { entityName: "PartyCollection", entityId: id, action: "delete", role: actorName, before: collection });
     });
     return { success: true };
   } catch (error) {
@@ -281,8 +337,13 @@ export async function deletePartyCollection(id: string, pin?: string) {
 }
 
 
-export async function deletePartyPayment(id: string, pin?: string) {
+export async function deletePartyPayment(id: string, pin?: string, sessionToken?: string) {
   try {
+    // Fail closed BEFORE any transactional work: once enrollment is complete a
+    // valid session is mandatory, and the refusal returns as a normal failure
+    // instead of an uncaught throw.
+    const actor = await requireActor(sessionToken);
+    const actorName = actor?.name ?? "system";
     validateWithSchema(DeletePartyPaymentSchema, { id, pin });
     if (!pin) {
       throw new Error("Admin/Delete PIN is required to delete records.");
@@ -296,6 +357,7 @@ export async function deletePartyPayment(id: string, pin?: string) {
       const payment = await tx.partyPayment.findUnique({ where: { id } });
       if (!payment) return;
       await tx.partyPayment.delete({ where: { id } });
+      const affected=await getOrCreateDayBook(tx,payment.paymentDate);await recalculateDayBook(tx,affected);
       
       // Cascade delete events
       await tx.financialEvent.deleteMany({ where: { entityId: id } });
@@ -305,11 +367,9 @@ export async function deletePartyPayment(id: string, pin?: string) {
         if (p) await recalculatePartyLedger(tx, payment.partyId);
       }
 
-      try {
-        await writeAuditEvent(tx, { entityName: "PartyPayment", entityId: id, action: "delete", role: "system", before: payment });
-      } catch {
-        console.warn(`[Audit Log Warning] Failed to write audit event for PartyPayment deletion (ID: ${id})`);
-      }
+      // 9bu F-4: fail-closed audit — if the audit event cannot be written,
+      // the transaction rolls back and nothing is deleted.
+      await writeAuditEvent(tx, { entityName: "PartyPayment", entityId: id, action: "delete", role: actorName, before: payment });
     });
     return { success: true };
   } catch (error) {
@@ -361,7 +421,9 @@ export async function listPartyLedgerEntries(partyId: string) {
     orderBy: [{ date: "desc" }, { createdAt: "desc" }],
   });
 
-  const collectionIds = rows.filter((r: any) => r.type === "PAYMENT_RECEIVED").map((r: any) => r.refId);
+  const collectionIds = rows
+    .filter((r: any) => r.type === "PAYMENT_RECEIVED" || r.type === "CUSTOMER_ADVANCE")
+    .map((r: any) => r.refId);
   const paymentIds = rows.filter((r: any) => r.type === "PAYMENT_GIVEN").map((r: any) => r.refId);
   const saleIds = rows.filter((r: any) => r.type === "SALE").map((r: any) => r.refId);
   const purchaseIds = rows.filter((r: any) => r.type === "PURCHASE").map((r: any) => r.refId);
@@ -383,7 +445,7 @@ export async function listPartyLedgerEntries(partyId: string) {
     let bankPaid = 0;
     let gPayPaid = 0;
 
-    if (row.type === "PAYMENT_RECEIVED") {
+    if (row.type === "PAYMENT_RECEIVED" || row.type === "CUSTOMER_ADVANCE") {
       const ref = collectionMap.get(row.refId);
       if (ref) { cashPaid = ref.cashPaid; bankPaid = ref.bankPaid; gPayPaid = ref.gPayPaid; }
     } else if (row.type === "PAYMENT_GIVEN") {
@@ -416,8 +478,13 @@ export async function listOtherCredits(search = "") {
 }
 
 
-export async function saveOtherCredit(input: any) {
+export async function saveOtherCredit(input: any, sessionToken?: string) {
   try {
+    // Fail closed BEFORE any transactional work: once enrollment is complete a
+    // valid session is mandatory, and the refusal returns as a normal failure
+    // instead of an uncaught throw.
+    const actor = await requireActor(sessionToken);
+    const actorName = actor?.name ?? "system";
     const validated = validateWithSchema(OtherCreditInputSchema, input);
     const data = {
       name: validated.name,
@@ -431,13 +498,13 @@ export async function saveOtherCredit(input: any) {
       return serialize(await runTx(async (tx: Prisma.TransactionClient) => {
         const before = await tx.otherCredit.findUnique({ where: { id: validated.id! } });
         const row = await tx.otherCredit.update({ where: { id: validated.id! }, data });
-        await writeAuditEvent(tx, { entityName: "OtherCredit", entityId: row.id, action: "update", role: "system", before, after: row });
+        await writeAuditEvent(tx, { entityName: "OtherCredit", entityId: row.id, action: "update", role: actorName, before, after: row });
         return row;
       }));
     }
     return serialize(await runTx(async (tx: Prisma.TransactionClient) => {
       const row = await tx.otherCredit.create({ data });
-      await writeAuditEvent(tx, { entityName: "OtherCredit", entityId: row.id, action: "create", role: "system", after: row });
+      await writeAuditEvent(tx, { entityName: "OtherCredit", entityId: row.id, action: "create", role: actorName, after: row });
       return row;
     }));
   } catch (error) {
@@ -446,8 +513,13 @@ export async function saveOtherCredit(input: any) {
 }
 
 
-export async function deleteOtherCredit(id: string, pin?: string) {
+export async function deleteOtherCredit(id: string, pin?: string, sessionToken?: string) {
   try {
+    // Fail closed BEFORE any transactional work: once enrollment is complete a
+    // valid session is mandatory, and the refusal returns as a normal failure
+    // instead of an uncaught throw.
+    const actor = await requireActor(sessionToken);
+    const actorName = actor?.name ?? "system";
     validateWithSchema(DeleteOtherCreditSchema, { id });
     if (!pin || !(await verifyEditPassword(pin, "delete"))) {
       throw new Error("Invalid delete PIN");
@@ -456,11 +528,9 @@ export async function deleteOtherCredit(id: string, pin?: string) {
       const before = await tx.otherCredit.findUnique({ where: { id } });
       if (!before) return;
       await tx.otherCredit.delete({ where: { id } });
-      try {
-        await writeAuditEvent(tx, { entityName: "OtherCredit", entityId: id, action: "delete", role: "system", before });
-      } catch (e) {
-        console.warn("Failed to write audit event for other credit:", e);
-      }
+      // 9bu F-4: fail-closed audit — if the audit event cannot be written,
+      // the transaction rolls back and nothing is deleted.
+      await writeAuditEvent(tx, { entityName: "OtherCredit", entityId: id, action: "delete", role: actorName, before });
     });
     return { success: true };
   } catch (error) {

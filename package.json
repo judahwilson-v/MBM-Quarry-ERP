@@ -1,13 +1,14 @@
 {
   "name": "mbm-quarry-erp",
-  "version": "2.4.8",
+  "version": "2.5.0",
   "private": true,
   "scripts": {
     "dev": "next dev -p 3005",
     "dev:4000": "next dev -p 4000",
     "prebuild": "node scripts/stamp-version.js && node scripts/generate-sync-map.js && node scripts/generate-bootstrap-ddl.js && node scripts/generate-pg-schema.js && node scripts/generate-supabase-sql.js",
-    "build": "npm run prisma:generate && next build && node scripts/copy-prisma-engine.js",
-    "test": "vitest run && tsx tests/ledger-replay.test.ts && tsx tests/sync-config.test.ts && tsx tests/system-info.test.ts && tsx tests/dashboard-metrics.test.ts",
+    "build": "node scripts/build-app.js",
+    "test": "vitest run && node scripts/run-test-suites.mjs && tsx tests/ledger-replay.test.ts && tsx tests/sync-config.test.ts && tsx tests/system-info.test.ts && tsx tests/dashboard-metrics.test.ts && tsx tests/sale-edit-proposal.test.ts",
+    "test:suites": "node scripts/run-test-suites.mjs",
     "stress": "tsx scripts/stress-test.ts",
     "start": "next start",
     "lint": "next lint",
@@ -34,7 +35,7 @@
     "release:minor": "node scripts/release.js minor",
     "release:major": "node scripts/release.js major",
     "test:smoke": "node scripts/smoke.js",
-    "verify:all": "npx tsc --noEmit && npm run lint && npm test && npx prisma validate && npm run build"
+    "verify:all": "npx tsc --noEmit && npm run lint && npm test && npx prisma validate && npm run build && node scripts/validate-build.js"
   },
   "dependencies": {
     "@prisma/client": "6.19.3",
@@ -112,14 +113,6 @@
       {
         "from": ".next/static",
         "to": "standalone/.next/static"
-      },
-      {
-        "from": "prisma/local.db",
-        "to": "standalone/prisma/local.db"
-      },
-      {
-        "from": ".env.production",
-        "to": "env/production.env"
       }
     ],
     "mac": {
@@ -152,7 +145,7 @@
       {
         "provider": "github",
         "owner": "judahwilson-v",
-        "repo": "MBM-Quarry-ERP",
+        "repo": "MBM-Quarry-ERP-updates",
         "releaseType": "draft"
       }
     ]

@@ -6,6 +6,10 @@ import { Prisma } from "@prisma/client";
 import { getDb } from "@/lib/prisma";
 import { triggerAutoSync } from "@/lib/sync/auto-sync";
 import { addDayBookExpense, rebuildDayBook, setDayBookOpeningBalances } from "@/lib/domain/daybook";
+import { businessDateKey } from "@/lib/domain/daybook/business-date";
+import { writeAuditEvent } from "@/lib/domain";
+import { requireActor } from "@/app/actions/auth";
+import { requireControlActor } from "@/lib/identity/control";
 
 const dateTimeKeys = new Set(["createdAt", "updatedAt", "saleDate", "date", "expectedDueDate"]);
 
@@ -53,33 +57,99 @@ export async function getTodayForInput() {
   return dateOnly(new Date());
 }
 
-export async function saveDayBookOpeningBalances(input: any) {
+export async function saveDayBookOpeningBalances(input: any, sessionToken?: string | null) {
+  // R5-07: Changing opening cash or bank balances requires owner-level approval once enrolled.
+  const actor = await requireControlActor(sessionToken);
+  const actorName = actor?.name ?? "system";
   const openingCashBalance = parseNumber(input.openingCashBalance, "Opening cash balance") ?? 0;
   const openingBankBalance = parseNumber(input.openingBankBalance, "Opening bank balance") ?? 0;
   return serialize(
-    await runTx(async (tx: Prisma.TransactionClient) => setDayBookOpeningBalances(tx, {
-      businessDate: input.businessDate,
-      openingCashBalance,
-      openingBankBalance,
-    })),
+    await runTx(async (tx: Prisma.TransactionClient) => {
+      const dayKey = businessDateKey(input.businessDate);
+      const before = await tx.dayBook.findUnique({ where: { businessDate: dayKey } });
+      const updated = await setDayBookOpeningBalances(tx, {
+        businessDate: input.businessDate,
+        openingCashBalance,
+        openingBankBalance,
+      });
+      await writeAuditEvent(tx, {
+        entityName: "DayBook",
+        entityId: updated.id,
+        action: before ? "update" : "create",
+        role: actorName,
+        actorUserId: actor?.id ?? null,
+        actorName,
+        before: before
+          ? {
+              businessDate: before.businessDate,
+              openingCashBalance: before.openingCashBalance,
+              openingBankBalance: before.openingBankBalance,
+            }
+          : null,
+        after: {
+          businessDate: updated.businessDate,
+          openingCashBalance: updated.openingCashBalance,
+          openingBankBalance: updated.openingBankBalance,
+        },
+      });
+      return updated;
+    }),
   );
 }
 
-export async function saveDayBookExpense(input: any) {
+export async function saveDayBookExpense(input: any, sessionToken?: string | null) {
+  const actor = await requireActor(sessionToken);
+  const actorName = actor?.name ?? "system";
   const amount = parseNumber(input.amount, "Expense amount") ?? 0;
   if (amount <= 0) throw new Error("Expense amount must be greater than 0.");
   return serialize(
-    await runTx(async (tx: Prisma.TransactionClient) => addDayBookExpense(tx, {
-      businessDate: input.businessDate,
-      expenseType: input.expenseType,
-      amount,
-      description: input.description,
-    })),
+    await runTx(async (tx: Prisma.TransactionClient) => {
+      const updated = await addDayBookExpense(tx, {
+        businessDate: input.businessDate,
+        expenseType: input.expenseType,
+        sourceKind: "MANUAL_CASH",
+        paymentMode: "CASH",
+        amount,
+        description: input.description,
+      });
+      await writeAuditEvent(tx, {
+        entityName: "DayBookExpense",
+        entityId: updated.id,
+        action: "create",
+        role: actorName,
+        actorUserId: actor?.id ?? null,
+        actorName,
+        before: null,
+        after: {
+          businessDate: input.businessDate,
+          expenseType: input.expenseType,
+          amount,
+          description: input.description ?? null,
+        },
+      });
+      return updated;
+    }),
   );
 }
 
-export async function rebuildBusinessDayBook(businessDate?: string) {
-  return serialize(await runTx(async (tx: Prisma.TransactionClient) => rebuildDayBook(tx, businessDate)));
+export async function rebuildBusinessDayBook(businessDate?: string, sessionToken?: string | null) {
+  const actor = await requireControlActor(sessionToken);
+  const actorName = actor?.name ?? "system";
+  return serialize(
+    await runTx(async (tx: Prisma.TransactionClient) => {
+      const count = await rebuildDayBook(tx, businessDate);
+      await writeAuditEvent(tx, {
+        entityName: "DayBook",
+        entityId: businessDate ?? "all",
+        action: "update",
+        role: actorName,
+        actorUserId: actor?.id ?? null,
+        actorName,
+        after: { rebuiltBooks: count, businessDate: businessDate ?? "all" },
+      });
+      return count;
+    }),
+  );
 }
 
 

@@ -15,10 +15,22 @@ export function validateWithSchema<T>(schema: z.ZodSchema<T>, data: unknown): T 
 }
 
 /**
- * Coerces string/number/null/undefined inputs to number or null cleanly, enforcing positive values.
+ * Coerces string/number/null/undefined inputs to number or null cleanly.
+ * P3.1: Negative finite values now trigger a validation error instead of
+ * silently converting to null.
  */
 export const optionalNumber = z
   .union([z.number(), z.string(), z.null(), z.undefined()])
+  .superRefine((val, ctx) => {
+    if (val === null || val === undefined || val === "") return;
+    const num = Number(val);
+    if (Number.isFinite(num) && num < 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Value must not be negative",
+      });
+    }
+  })
   .transform((val) => {
     if (val === null || val === undefined || val === "") return null;
     const num = Number(val);

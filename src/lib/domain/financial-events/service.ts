@@ -20,6 +20,8 @@ export async function createFinancialEvent(tx: Prisma.TransactionClient, input: 
       entityType: input.entityType,
       entityId: input.entityId.trim(),
       schemaVersion: input.schemaVersion ?? 1,
+      actorUserId: input.actorUserId ?? null,
+      actorName: input.actorName ?? null,
       payload: input.payload as Prisma.InputJsonValue,
     },
   });

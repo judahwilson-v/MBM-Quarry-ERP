@@ -15,6 +15,7 @@ import { listPartyCreditEntries, listPartyCreditSummary, listPartyCollectionHist
 import { cn, formatCurrency, formatDate } from "@/lib/utils";
 import { exportToExcel } from "@/lib/export";
 import { verifyEditPassword } from "@/app/actions/auth";
+import { getSessionToken } from "@/lib/session-client";
 
 type PartySummary = {
   partyName: string;
@@ -67,6 +68,7 @@ type PartyCollectionSummary = {
   totalCredit: number;
   collected: number;
   outstanding: number;
+  customerAdvance?: number;
 };
 
 type PartyCollectionRow = {
@@ -111,6 +113,10 @@ function dateInput(value?: string | Date | null) {
   return new Date(date.getTime() - offset).toISOString().slice(0, 10);
 }
 
+/**
+ * @deprecated PartyCreditPage is unmounted — /credit/list uses PartyLedgerPage instead.
+ * Retained for backward compatibility until tests are updated in P4.2.
+ */
 export function PartyCreditPage() {
   const [summary, setSummary] = useState<PartySummary[]>([]);
   const [selectedParty, setSelectedParty] = useState("");
@@ -583,16 +589,19 @@ export function PartyCollectionPage() {
     if (visibleSummary.length === 0) return;
     
     let totalOutstanding = 0;
+    let totalAdvance = 0;
     let totalCollected = 0;
     let totalCredit = 0;
 
     const excelData = visibleSummary.map(row => {
       totalOutstanding += row.outstanding;
+      totalAdvance += row.customerAdvance ?? 0;
       totalCollected += row.collected;
       totalCredit += row.totalCredit;
       return {
         "Party Name": row.partyName,
         "Outstanding": row.outstanding,
+        "Customer Advance": row.customerAdvance ?? 0,
         "Collected": row.collected,
         "Total Credit": row.totalCredit
       };
@@ -601,6 +610,7 @@ export function PartyCollectionPage() {
     excelData.push({
       "Party Name": "TOTAL",
       "Outstanding": totalOutstanding,
+      "Customer Advance": totalAdvance,
       "Collected": totalCollected,
       "Total Credit": totalCredit
     });
@@ -613,7 +623,8 @@ export function PartyCollectionPage() {
     setMessage("");
     try {
       const savedPartyName = form.partyName;
-      await savePartyCollection(form);
+      const res = await savePartyCollection(form, getSessionToken() ?? undefined);
+      if (res && "error" in res) throw new Error(String(res.error || "Collection save failed."));
       setMessage("Collection recorded.");
       setForm(blankCollectionForm());
       if (savedPartyName) {
@@ -654,6 +665,7 @@ export function PartyCollectionPage() {
               <TableRow>
                 <TableHead>Party Name</TableHead>
                 <TableHead className="text-right">Outstanding</TableHead>
+                <TableHead className="text-right">Customer Advance</TableHead>
                 <TableHead className="text-right">Collected</TableHead>
                 <TableHead className="text-right">Total Credit</TableHead>
               </TableRow>
@@ -667,6 +679,13 @@ export function PartyCollectionPage() {
                 >
                   <TableCell className="font-medium">{row.partyName}</TableCell>
                   <TableCell className="number-cell">{formatCurrency(row.outstanding)}</TableCell>
+                  <TableCell className="number-cell">
+                    {(row.customerAdvance ?? 0) > 0 ? (
+                      <span className="font-medium text-emerald-700">{formatCurrency(row.customerAdvance ?? 0)}</span>
+                    ) : (
+                      "-"
+                    )}
+                  </TableCell>
                   <TableCell className="number-cell">{formatCurrency(row.collected)}</TableCell>
                   <TableCell className="number-cell">{formatCurrency(row.totalCredit)}</TableCell>
                 </TableRow>
@@ -787,7 +806,8 @@ export function OtherCreditPage() {
     setError("");
     setMessage("");
     try {
-      await saveOtherCredit(form);
+      const res = await saveOtherCredit(form, getSessionToken() ?? undefined);
+      if (res && "error" in res) throw new Error(String(res.error || "Credit save failed."));
       setMessage(form.id ? "Other credit updated." : "Other credit added.");
       setForm(blankOtherForm());
       setShowForm(false);
@@ -806,7 +826,7 @@ export function OtherCreditPage() {
     }
     setError("");
     try {
-      const res = await deleteOtherCredit(id, password);
+      const res = await deleteOtherCredit(id, password, getSessionToken() ?? undefined);
       if (res && !res.success) {
         setError(res.error || "Delete failed.");
         return;

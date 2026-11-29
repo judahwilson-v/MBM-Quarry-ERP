@@ -10,7 +10,7 @@
  * continues to work for callers that haven't migrated yet.
  */
 
-export type SyncLeaseHolder = "push" | "pull" | "outbox_delivery" | "restore" | "force_push";
+export type SyncLeaseHolder = "push" | "pull" | "outbox_delivery" | "restore" | "force_push" | "website_bridge";
 
 interface LeaseState {
   holder: SyncLeaseHolder;

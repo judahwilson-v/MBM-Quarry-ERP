@@ -17,6 +17,7 @@ export async function exportSalesToTallyXML(
     endOfDay.setHours(23, 59, 59, 999);
 
     const whereClause: any = {
+      voidedAt: null,
       saleDate: {
         gte: startDate,
         lte: endOfDay,

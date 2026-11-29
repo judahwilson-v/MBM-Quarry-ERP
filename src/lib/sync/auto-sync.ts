@@ -3,6 +3,7 @@
 import { pushSync } from "./sync-service";
 import { deliverPendingOutbox } from "./outbox";
 import { checkOnlineStatus } from "./connectivity";
+import { syncWebsiteApprovals } from "@/lib/website/runner";
 
 /**
  * Fire-and-forget sync push.  Call this after every local save/delete
@@ -20,6 +21,9 @@ export async function triggerAutoSync(): Promise<void> {
       console.warn("[Auto-Sync] Outbox delivery notice:", err?.message || err)
     );
     await pushSync();
+    await syncWebsiteApprovals().catch((err) =>
+      console.warn("[Auto-Sync] Website approval bridge notice:", err?.message || err)
+    );
   } catch (error) {
     // Never throw from auto-sync — it must not break the caller's save flow
     console.error("[Auto-Sync] Background push failed (will retry later):", error);

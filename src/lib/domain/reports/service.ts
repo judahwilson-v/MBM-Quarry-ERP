@@ -1,18 +1,30 @@
+import type { Prisma } from "@prisma/client";
 import { getDb } from "@/lib/prisma";
+import { toPaise, fromPaise } from "@/lib/domain/money";
+import { getPartySummary } from "@/lib/domain/ledger/party-summary";
 
-function roundMoney(value: number) {
-  return Math.round((value + Number.EPSILON) * 100) / 100;
+function dayKey(dateValue: Date | string) {
+  const date = typeof dateValue === "string" ? new Date(dateValue) : dateValue;
+  return date.toISOString().slice(0, 10);
 }
 
-function dayKey(value: Date | string) {
-  return new Date(value).toISOString().slice(0, 10);
-}
-
+/**
+ * Fetches all data required by the Reports module inside a SINGLE
+ * Prisma `$transaction` so that all 8 queries share
+ * a consistent WAL snapshot. Under connection_limit=1 (P2.3), this prevents
+ * the 17.50 vs 122.50 tear that Promise.all caused.
+ *
+ * CRITICAL: Every query inside the transaction uses `tx` exclusively and
+ * NEVER calls getDb() or getPrisma() — doing so with connection_limit=1
+ * deadlocks immediately (P1008).
+ */
 export async function getReportData() {
   const db = await getDb();
-  const [sales, boulders, dayBooks, collections, partyCredits, vehicles, parties, dayBookExpenses] =
-    await Promise.all([
-      db.outgoingSale.findMany({
+
+  const { sales, boulders, dayBooks, collections, partySummaries, vehicles, parties, dayBookExpenses } =
+    await db.$transaction(async (tx: Prisma.TransactionClient) => {
+      const sales = await tx.outgoingSale.findMany({
+        where: { voidedAt: null },
         orderBy: { createdAt: "desc" },
         select: {
           saleDate: true,
@@ -30,9 +42,14 @@ export async function getReportData() {
           remainingCredit: true,
           tripDelta: true,
         },
-      }),
-      db.incomingBoulder.findMany({ orderBy: [{ date: "desc" }, { createdAt: "desc" }], select: { date: true, qty: true, amount: true, cashPaid: true, bankPaid: true, gPayPaid: true, createdAt: true } }),
-      db.dayBook.findMany({
+      });
+
+      const boulders = await tx.incomingBoulder.findMany({
+        orderBy: [{ date: "desc" }, { createdAt: "desc" }],
+        select: { date: true, qty: true, amount: true, cashPaid: true, bankPaid: true, gPayPaid: true, createdAt: true },
+      });
+
+      const dayBooks = await tx.dayBook.findMany({
         orderBy: { businessDate: "desc" },
         select: {
           businessDate: true,
@@ -45,40 +62,66 @@ export async function getReportData() {
           closingCashBalance: true,
           closingBankBalance: true,
         },
-      }),
-      db.partyCollection.findMany({ orderBy: [{ collectionDate: "desc" }, { createdAt: "desc" }], select: { partyName: true, totalAmount: true, cashPaid: true, bankPaid: true, gPayPaid: true, collectionDate: true, createdAt: true } }),
-      db.partyCredit.findMany({ orderBy: { createdAt: "desc" }, select: { partyName: true, amount: true, createdAt: true } }),
-      db.vehicle.findMany({ orderBy: { vehicleNumber: "asc" }, select: { id: true, vehicleNumber: true, tripCount: true } }),
-      db.party.findMany({ orderBy: { partyName: "asc" }, select: { id: true, partyName: true } }),
-      db.expense.findMany({ orderBy: [{ expenseDate: "desc" }, { createdAt: "desc" }], select: { expenseType: true, amount: true, paymentMode: true, expenseDate: true, createdAt: true } }),
-    ]);
+      });
 
-  const salesByMaterial = new Map<string, { materialName: string; qty: number; amount: number; finalAmount: number }>();
-  const partySales = new Map<string, { partyName: string; count: number; amount: number }>();
+      const collections = await tx.partyCollection.findMany({
+        orderBy: [{ collectionDate: "desc" }, { createdAt: "desc" }],
+        select: { partyName: true, totalAmount: true, cashPaid: true, bankPaid: true, gPayPaid: true, advanceAmount: true, refundAmount: true, collectionDate: true, createdAt: true },
+      });
+
+      const partySummaries = await getPartySummary(tx);
+
+      const vehicles = await tx.vehicle.findMany({
+        orderBy: { vehicleNumber: "asc" },
+        select: { id: true, vehicleNumber: true, tripCount: true },
+      });
+
+      const parties = await tx.party.findMany({
+        orderBy: { partyName: "asc" },
+        select: { id: true, partyName: true },
+      });
+
+      const dayBookExpenses = await tx.expense.findMany({
+        orderBy: [{ expenseDate: "desc" }, { createdAt: "desc" }],
+        select: { expenseType: true, amount: true, paymentMode: true, expenseDate: true, createdAt: true },
+      });
+
+      return { sales, boulders, dayBooks, collections, partySummaries, vehicles, parties, dayBookExpenses };
+    }, { maxWait: 10000, timeout: 20000 });
+
+  // --- Integer-paise aggregation on the consistent transaction snapshot ---
+
+  const salesByMaterialPaise = new Map<string, { materialName: string; qty: number; amountPaise: number; finalAmountPaise: number }>();
+  const partySalesPaise = new Map<string, { partyName: string; count: number; amountPaise: number }>();
   const vehicleTrips = new Map<string, { vehicleNumber: string; trips: number }>();
-  const cashBankGpay = { cash: 0, bank: 0, gpay: 0 };
-  const daySales = new Map<string, { sales: number; cash: number; bank: number; gpay: number; credit: number }>();
-  const monthSales = new Map<string, { sales: number; cash: number; bank: number; gpay: number; credit: number }>();
-  const monthlyMaterial = new Map<string, { materialName: string; amount: number; qty: number }>();
-  const monthlyPartyOutstanding = new Map<string, { partyName: string; outstanding: number }>();
-  const monthlyCollections = new Map<string, { partyName: string; collected: number }>();
+  const cashBankGpayPaise = { cash: 0, bank: 0, gpay: 0 };
+  const monthlyMaterialPaise = new Map<string, { materialName: string; amountPaise: number; qty: number }>();
+  const monthlyPartyOutstanding = new Map<
+    string,
+    { partyName: string; outstanding: number; customerAdvance: number; totalCredit: number; collected: number }
+  >();
   const monthlyVehicleUtilization = new Map<string, { vehicleNumber: string; trips: number }>();
   const monthlyPurchaseSummary = new Map<string, { day: string; qty: number }>();
-  const monthlyExpenseSummary = new Map<string, { expenseType: string; amount: number; cashPaid: number; bankPaid: number; gPayPaid: number }>();
-  const dailyExpenses = new Map<string, { expenseType: string; amount: number; cashPaid: number; bankPaid: number; gPayPaid: number }>();
+  const monthlyExpensePaise = new Map<string, { expenseType: string; amountPaise: number; cashPaise: number; bankPaise: number; gPayPaise: number }>();
+  const dailyExpensePaise = new Map<string, { expenseType: string; amountPaise: number; cashPaise: number; bankPaise: number; gPayPaise: number }>();
   const dailyPurchases = new Map<string, { qty: number }>();
 
   for (const sale of sales) {
-    const material = salesByMaterial.get(sale.materialName) ?? { materialName: sale.materialName, qty: 0, amount: 0, finalAmount: 0 };
+    const material = salesByMaterialPaise.get(sale.materialName) ?? {
+      materialName: sale.materialName,
+      qty: 0,
+      amountPaise: 0,
+      finalAmountPaise: 0,
+    };
     material.qty += Number(sale.qty ?? 0);
-    material.amount += Number(sale.amount ?? 0);
-    material.finalAmount += Number(sale.finalAmount ?? 0);
-    salesByMaterial.set(sale.materialName, material);
+    material.amountPaise += toPaise(sale.amount);
+    material.finalAmountPaise += toPaise(sale.finalAmount);
+    salesByMaterialPaise.set(sale.materialName, material);
 
-    const party = partySales.get(sale.partyName) ?? { partyName: sale.partyName, count: 0, amount: 0 };
+    const party = partySalesPaise.get(sale.partyName) ?? { partyName: sale.partyName, count: 0, amountPaise: 0 };
     party.count += 1;
-    party.amount += Number(sale.finalAmount ?? 0);
-    partySales.set(sale.partyName, party);
+    party.amountPaise += toPaise(sale.finalAmount);
+    partySalesPaise.set(sale.partyName, party);
 
     if (sale.vehicleNumber) {
       const currentTrips = vehicleTrips.get(sale.vehicleNumber) ?? { vehicleNumber: sale.vehicleNumber, trips: 0 };
@@ -86,52 +129,45 @@ export async function getReportData() {
       vehicleTrips.set(sale.vehicleNumber, currentTrips);
     }
 
-    const day = dayKey(sale.saleDate);
-    const daily = daySales.get(day) ?? { sales: 0, cash: 0, bank: 0, gpay: 0, credit: 0 };
-    daily.sales += 1;
-    daily.cash += Number(sale.cashPaid ?? 0);
-    daily.bank += Number(sale.bankPaid ?? 0);
-    daily.gpay += Number(sale.gPayPaid ?? 0);
-    daily.credit += Number(sale.remainingCredit ?? 0);
-    daySales.set(day, daily);
+    cashBankGpayPaise.cash += toPaise(sale.cashPaid);
+    cashBankGpayPaise.bank += toPaise(sale.bankPaid);
+    cashBankGpayPaise.gpay += toPaise(sale.gPayPaid);
 
-    cashBankGpay.cash += Number(sale.cashPaid ?? 0);
-    cashBankGpay.bank += Number(sale.bankPaid ?? 0);
-    cashBankGpay.gpay += Number(sale.gPayPaid ?? 0);
-
-    const month = day.slice(0, 7);
-    const monthly = monthSales.get(month) ?? { sales: 0, cash: 0, bank: 0, gpay: 0, credit: 0 };
-    monthly.sales += 1;
-    monthly.cash += Number(sale.cashPaid ?? 0);
-    monthly.bank += Number(sale.bankPaid ?? 0);
-    monthly.gpay += Number(sale.gPayPaid ?? 0);
-    monthly.credit += Number(sale.remainingCredit ?? 0);
-    monthSales.set(month, monthly);
-  }
-
-  for (const sale of sales) {
     const month = dayKey(sale.saleDate).slice(0, 7);
-    const material = monthlyMaterial.get(`${month}:${sale.materialName}`) ?? { materialName: sale.materialName, amount: 0, qty: 0 };
-    material.amount += Number(sale.finalAmount ?? 0);
-    material.qty += Number(sale.qty ?? 0);
-    monthlyMaterial.set(`${month}:${sale.materialName}`, material);
+    const mKey = `${month}:${sale.materialName}`;
+    const monthlyMat = monthlyMaterialPaise.get(mKey) ?? {
+      materialName: sale.materialName,
+      amountPaise: 0,
+      qty: 0,
+    };
+    monthlyMat.amountPaise += toPaise(sale.finalAmount);
+    monthlyMat.qty += Number(sale.qty ?? 0);
+    monthlyMaterialPaise.set(mKey, monthlyMat);
   }
 
-  const totalOutstandingByParty = new Map<string, number>();
-  for (const credit of partyCredits) {
-    totalOutstandingByParty.set(credit.partyName, roundMoney((totalOutstandingByParty.get(credit.partyName) ?? 0) + credit.amount));
-  }
-  for (const collection of collections) {
-    totalOutstandingByParty.set(collection.partyName, roundMoney((totalOutstandingByParty.get(collection.partyName) ?? 0) - collection.totalAmount));
-    monthlyCollections.set(collection.partyName, {
-      partyName: collection.partyName,
-      collected: roundMoney((monthlyCollections.get(collection.partyName)?.collected ?? 0) + collection.totalAmount),
-    });
-  }
+  const summaryMap = new Map(partySummaries.map((s) => [s.partyName, s]));
   for (const party of parties) {
     const partyName = party.partyName ?? "";
     if (!partyName) continue;
-    monthlyPartyOutstanding.set(partyName, { partyName, outstanding: roundMoney(totalOutstandingByParty.get(partyName) ?? 0) });
+    const summary = summaryMap.get(partyName);
+    monthlyPartyOutstanding.set(partyName, {
+      partyName,
+      outstanding: summary?.outstanding ?? 0,
+      customerAdvance: summary?.customerAdvance ?? 0,
+      totalCredit: summary?.totalCredit ?? 0,
+      collected: summary?.collected ?? 0,
+    });
+  }
+  for (const s of partySummaries) {
+    if (!monthlyPartyOutstanding.has(s.partyName)) {
+      monthlyPartyOutstanding.set(s.partyName, {
+        partyName: s.partyName,
+        outstanding: s.outstanding,
+        customerAdvance: s.customerAdvance,
+        totalCredit: s.totalCredit,
+        collected: s.collected,
+      });
+    }
   }
 
   for (const vehicle of vehicles) {
@@ -152,19 +188,32 @@ export async function getReportData() {
   }
 
   for (const expense of dayBookExpenses) {
-    const current = dailyExpenses.get(expense.expenseType) ?? { expenseType: expense.expenseType, amount: 0, cashPaid: 0, bankPaid: 0, gPayPaid: 0 };
-    current.amount += Number(expense.amount ?? 0);
-    if (expense.paymentMode === "CASH") current.cashPaid += Number(expense.amount ?? 0);
-    else if (expense.paymentMode === "BANK") current.bankPaid += Number(expense.amount ?? 0);
-    else if (expense.paymentMode === "GPAY") current.gPayPaid += Number(expense.amount ?? 0);
-    dailyExpenses.set(expense.expenseType, current);
-    
-    const monthCurrent = monthlyExpenseSummary.get(expense.expenseType) ?? { expenseType: expense.expenseType, amount: 0, cashPaid: 0, bankPaid: 0, gPayPaid: 0 };
-    monthCurrent.amount += Number(expense.amount ?? 0);
-    if (expense.paymentMode === "CASH") monthCurrent.cashPaid += Number(expense.amount ?? 0);
-    else if (expense.paymentMode === "BANK") monthCurrent.bankPaid += Number(expense.amount ?? 0);
-    else if (expense.paymentMode === "GPAY") monthCurrent.gPayPaid += Number(expense.amount ?? 0);
-    monthlyExpenseSummary.set(expense.expenseType, monthCurrent);
+    const amtPaise = toPaise(expense.amount);
+    const current = dailyExpensePaise.get(expense.expenseType) ?? {
+      expenseType: expense.expenseType,
+      amountPaise: 0,
+      cashPaise: 0,
+      bankPaise: 0,
+      gPayPaise: 0,
+    };
+    current.amountPaise += amtPaise;
+    if (expense.paymentMode === "CASH") current.cashPaise += amtPaise;
+    else if (expense.paymentMode === "BANK") current.bankPaise += amtPaise;
+    else if (expense.paymentMode === "GPAY") current.gPayPaise += amtPaise;
+    dailyExpensePaise.set(expense.expenseType, current);
+
+    const monthCurrent = monthlyExpensePaise.get(expense.expenseType) ?? {
+      expenseType: expense.expenseType,
+      amountPaise: 0,
+      cashPaise: 0,
+      bankPaise: 0,
+      gPayPaise: 0,
+    };
+    monthCurrent.amountPaise += amtPaise;
+    if (expense.paymentMode === "CASH") monthCurrent.cashPaise += amtPaise;
+    else if (expense.paymentMode === "BANK") monthCurrent.bankPaise += amtPaise;
+    else if (expense.paymentMode === "GPAY") monthCurrent.gPayPaise += amtPaise;
+    monthlyExpensePaise.set(expense.expenseType, monthCurrent);
   }
 
   const dayBookSummary = dayBooks.map((dayBook) => ({
@@ -179,36 +228,73 @@ export async function getReportData() {
     closingBankBalance: dayBook.closingBankBalance,
   }));
 
+  const partyListNames = Array.from(monthlyPartyOutstanding.keys());
+
   return {
     daily: {
       salesSummary: sales,
-      materialWiseSales: Array.from(salesByMaterial.values()),
+      materialWiseSales: Array.from(salesByMaterialPaise.values()).map((m) => ({
+        materialName: m.materialName,
+        qty: m.qty,
+        amount: fromPaise(m.amountPaise),
+        finalAmount: fromPaise(m.finalAmountPaise),
+      })),
       vehicleTripReport: Array.from(vehicleTrips.values()),
-      partyWiseSales: Array.from(partySales.values()),
+      partyWiseSales: Array.from(partySalesPaise.values()).map((p) => ({
+        partyName: p.partyName,
+        count: p.count,
+        amount: fromPaise(p.amountPaise),
+      })),
       creditSales: sales.filter((sale) => Number(sale.remainingCredit ?? 0) > 0),
-      cashBankGpaySummary: cashBankGpay,
-      expensesSummary: Array.from(dailyExpenses.values()),
+      cashBankGpaySummary: {
+        cash: fromPaise(cashBankGpayPaise.cash),
+        bank: fromPaise(cashBankGpayPaise.bank),
+        gpay: fromPaise(cashBankGpayPaise.gpay),
+      },
+      expensesSummary: Array.from(dailyExpensePaise.values()).map((e) => ({
+        expenseType: e.expenseType,
+        amount: fromPaise(e.amountPaise),
+        cashPaid: fromPaise(e.cashPaise),
+        bankPaid: fromPaise(e.bankPaise),
+        gPayPaid: fromPaise(e.gPayPaise),
+      })),
       purchasesSummary: boulders,
       dayBookSummary,
     },
     monthly: {
-      salesByMaterial: Array.from(monthlyMaterial.values()),
+      salesByMaterial: Array.from(monthlyMaterialPaise.values()).map((m) => ({
+        materialName: m.materialName,
+        qty: m.qty,
+        amount: fromPaise(m.amountPaise),
+      })),
       partyOutstanding: Array.from(monthlyPartyOutstanding.values()),
-      collections: collections,
+      collections,
       vehicleUtilization: Array.from(monthlyVehicleUtilization.values()),
       purchaseSummary: Array.from(monthlyPurchaseSummary.values()),
-      expenseSummary: Array.from(monthlyExpenseSummary.values()),
+      expenseSummary: Array.from(monthlyExpensePaise.values()).map((e) => ({
+        expenseType: e.expenseType,
+        amount: fromPaise(e.amountPaise),
+        cashPaid: fromPaise(e.cashPaise),
+        bankPaid: fromPaise(e.bankPaise),
+        gPayPaid: fromPaise(e.gPayPaise),
+      })),
     },
     print: {
       saleReceipts: sales,
       dayBookPrint: dayBooks,
       dailyClosingReport: dayBookSummary,
-      partyStatements: parties.map((party) => ({
-        partyName: party.partyName,
-        outstanding: totalOutstandingByParty.get(party.partyName) ?? 0,
-        sales: sales.filter((sale) => sale.partyName === party.partyName),
-        collections: collections.filter((collection) => collection.partyName === party.partyName),
-      })),
+      partyStatements: partyListNames.map((partyName) => {
+        const s = monthlyPartyOutstanding.get(partyName);
+        return {
+          partyName,
+          totalCredit: s?.totalCredit ?? 0,
+          collected: s?.collected ?? 0,
+          outstanding: s?.outstanding ?? 0,
+          customerAdvance: s?.customerAdvance ?? 0,
+          sales: sales.filter((sale) => sale.partyName === partyName),
+          collections: collections.filter((collection) => collection.partyName === partyName),
+        };
+      }),
     },
   };
 }

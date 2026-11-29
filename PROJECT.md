@@ -28,7 +28,7 @@
 | 18 | Quarry Overheads & Utilities | Recurring operational costs (Electricity ~₹1.3L, Explosives, Spares) | Expenses & Fuel | `QUARRY_FIELD_NOTES.md` |
 | 19 | Live Sync Freshness Pill | Real-time status pill (Green `<1h`, Amber `1-4h`, Red `>4h`) | Sync Telemetry | `OWNER_DASHBOARD_PRD.md` |
 | 20 | Unsynced Queue Inspector | Diagnostic view of pending push items, held FK 23503 logs | Sync Telemetry | `sync-diagnostics.ts` |
-| 21 | Schema Parity Guard | Verification that cloud PostgreSQL schema matches desktop SQLite | Sync Telemetry | `AI_INDEX.md` |
+| 21 | Schema Parity Guard | Verification that cloud PostgreSQL schema matches desktop SQLite | Sync Telemetry | `HOME.md` |
 | 22 | GST vs Non-Tax Turnover | Segregation of GST-enabled sales (5%) vs non-tax dispatches | Tax & Compliance | `BUSINESS_RULES.md` |
 | 23 | Licences & Permit Tracker | Expiry date countdowns for Pollution, Panchayat, and Geology | Compliance | `QUARRY_FIELD_NOTES.md` |
 | 24 | Mobile Statement Exporter | One-tap PDF/CSV statement generation for WhatsApp sharing | Data Portability | `OWNER_DASHBOARD_PRD.md` |

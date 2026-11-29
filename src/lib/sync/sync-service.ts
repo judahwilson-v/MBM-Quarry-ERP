@@ -1,7 +1,10 @@
+import { Prisma } from "@prisma/client";
+import { syncReadProjection, syncResponseRows } from './read-projection';
+import { projectSyncRecord } from "./credential-hygiene";
+import { findLegacyRowsAfter, isActiveOutboxEntity } from './legacy-pending';
 import { getDb } from "@/lib/prisma";
 import { createSyncClient } from "@/lib/supabase/client-sync";
 import {
-  AUDIT_ENTITY_ALIASES_REVERSE,
   DIRECT_PUSH_MODELS,
   extractEntityData,
   getRowTimestamp,
@@ -33,6 +36,7 @@ for (const model of Object.values(SYNC_MAP)) {
 
 // Convert camelCase object keys to database columns for Supabase REST API
 function toSnakeCase(obj: any): any {
+  obj = projectSyncRecord(obj);
   if (obj instanceof Date) {
     return obj.toISOString();
   }
@@ -73,6 +77,81 @@ function toCamelCase(obj: any): any {
   return obj;
 }
 
+type ModelScalarMeta = {
+  allowedKeys: Set<string>;
+  requiredFields: Array<{ name: string; dbName: string }>;
+};
+
+const MODEL_SCALAR_META: Map<string, ModelScalarMeta> = (() => {
+  const map = new Map<string, ModelScalarMeta>();
+  const models = Prisma?.dmmf?.datamodel?.models ?? [];
+  for (const model of models) {
+    const allowedKeys = new Set<string>();
+    const requiredFields: Array<{ name: string; dbName: string }> = [];
+    for (const field of model.fields) {
+      if (field.kind !== "scalar") continue;
+      const dbName = field.dbName ?? field.name;
+      allowedKeys.add(field.name);
+      allowedKeys.add(dbName);
+      if (field.isRequired) {
+        requiredFields.push({ name: field.name, dbName });
+      }
+    }
+    map.set(model.name, { allowedKeys, requiredFields });
+  }
+  return map;
+})();
+
+function filterScalarColumns(modelName: string, row: Record<string, unknown>): Record<string, unknown> {
+  const meta = MODEL_SCALAR_META.get(modelName);
+  if (!meta) return row;
+  const filtered: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(row)) {
+    if (meta.allowedKeys.has(key)) {
+      filtered[key] = value;
+    }
+  }
+  return filtered;
+}
+
+function isCompleteScalarSnapshot(modelName: string, row: Record<string, unknown>): boolean {
+  const id = row.id;
+  if (typeof id !== "string" || id.length === 0) return false;
+  const meta = MODEL_SCALAR_META.get(modelName);
+  if (!meta) return true;
+  return meta.requiredFields.every((f) => row[f.name] !== undefined || row[f.dbName] !== undefined);
+}
+
+/**
+ * Audit logs from ChangeRequest approvals, Fleet, Weighbridge, Vehicle CSV imports,
+ * and EmployeeLedger sometimes store partial summaries or extra metadata keys
+ * (e.g. `{ proposed, derived }`, `{ status: "VOID" }`, `{ importedFromLine }`).
+ * Strip non-schema keys and fall back to the live SQLite row when the audit snapshot
+ * is incomplete so Supabase upserts never fail with unknown/missing column errors.
+ */
+async function resolveUpsertEntityPayload(
+  db: Awaited<ReturnType<typeof getDb>>,
+  modelName: string,
+  config: (typeof SYNC_MODEL_CONFIG)[keyof typeof SYNC_MODEL_CONFIG],
+  entityId: string,
+  rawEntityData: Record<string, unknown>
+): Promise<{ skipUpsert: boolean; data: Record<string, unknown> | null }> {
+  const filtered = filterScalarColumns(modelName, rawEntityData);
+  if (isCompleteScalarSnapshot(modelName, filtered)) {
+    return { skipUpsert: false, data: filtered };
+  }
+
+  const delegate = (db as any)?.[config.delegate];
+  if (typeof delegate?.findUnique === "function" && entityId) {
+    const liveRow = await delegate.findUnique({ where: { id: entityId } });
+    if (liveRow && typeof liveRow === "object") {
+      return { skipUpsert: false, data: filterScalarColumns(modelName, liveRow as Record<string, unknown>) };
+    }
+  }
+
+  return { skipUpsert: true, data: null };
+}
+
 export interface SyncErrorItem {
   table: string;
   rowId?: string;
@@ -87,6 +166,59 @@ export interface SyncResult {
   status: "IDLE" | "ERROR" | "PARTIAL_SUCCESS";
 }
 
+/**
+ * R5-09 / T21 Single-Quarry Launch Guard: verifies local AppMeta["quarry_site_id"]
+ * (falling back to GlobalSettings.quarrySiteId on upgraded single-site DBs) matches
+ * remote public.global_settings(id = 'default').quarry_site_id before any sync I/O.
+ */
+export async function verifyQuarrySiteLock(
+  db: Awaited<ReturnType<typeof getDb>>,
+  supabase: Awaited<ReturnType<typeof createSyncClient>>
+): Promise<string> {
+  const [siteMeta, localSettings] = await Promise.all([
+    db.appMeta.findUnique({ where: { key: "quarry_site_id" } }),
+    db.globalSettings.findUnique({
+      where: { id: "default" },
+      select: { quarrySiteId: true },
+    }),
+  ]);
+  const localSiteId = (
+    siteMeta?.value?.trim() ||
+    localSettings?.quarrySiteId?.trim() ||
+    ""
+  ).toLowerCase();
+
+  const { data: remoteSettings, error: remoteError } = await supabase
+    .from("global_settings")
+    .select("id,quarry_site_id")
+    .eq("id", "default")
+    .maybeSingle();
+
+  if (remoteError) {
+    throw new Error(`Site lock check failed: ${remoteError.message}`);
+  }
+  const remoteSiteId =
+    typeof remoteSettings?.quarry_site_id === "string"
+      ? remoteSettings.quarry_site_id.trim().toLowerCase()
+      : "";
+  if (!remoteSettings || !remoteSiteId) {
+    throw new Error(
+      "Site lock missing: remote public.global_settings.quarry_site_id is missing or empty."
+    );
+  }
+  if (!localSiteId) {
+    throw new Error(
+      `Site lock missing locally: local quarry_site_id is unset; this cloud project is locked to ${remoteSiteId}`
+    );
+  }
+  if (localSiteId !== remoteSiteId) {
+    throw new Error(
+      `Site mismatch: this cloud project is locked to ${remoteSiteId}`
+    );
+  }
+  return remoteSiteId;
+}
+
 export async function pushSync(): Promise<SyncResult> {
   return withSyncLease("push", async () => {
     let pushedCount = 0;
@@ -95,9 +227,11 @@ export async function pushSync(): Promise<SyncResult> {
     const errorsList: SyncErrorItem[] = [];
 
     const db = await getDb();
-    const supabase = createSyncClient();
+    const supabase = await createSyncClient();
 
     try {
+      await verifyQuarrySiteLock(db, supabase);
+
       // 1. Get sync state
       let syncState = await db.syncState.findUnique({ where: { id: "default" } });
       if (!syncState) {
@@ -108,12 +242,11 @@ export async function pushSync(): Promise<SyncResult> {
 
       // 2. Fetch new audit logs since last sync
       let unsyncedLogs: any[] = [];
+      let auditReadFailed = false;
       try {
-        unsyncedLogs = await db.auditLog.findMany({
-          where: { createdAt: { gt: syncState.lastSyncedAt } },
-          orderBy: { createdAt: 'asc' }
-        });
+        unsyncedLogs = await findLegacyRowsAfter(db.auditLog, "createdAt", syncState.lastSyncedAt);
       } catch (fetchErr: any) {
+        auditReadFailed = true;
         console.error("[Sync Push] Failed to fetch audit logs:", fetchErr);
         errorsList.push({ table: "audit_logs", error: fetchErr?.message || String(fetchErr) });
       }
@@ -138,6 +271,10 @@ export async function pushSync(): Promise<SyncResult> {
         }
       };
 
+      // Unread audit work may include deletions with no direct-scan row.
+      // Its timestamps are unknown, so retain the starting push watermark.
+      if (auditReadFailed) recordSkippedTime(new Date(syncState.lastSyncedAt.getTime() + 1));
+
       await db.syncState.update({ where: { id: "default" }, data: { status: "SYNCING" } });
 
       for (const log of unsyncedLogs) {
@@ -155,11 +292,9 @@ export async function pushSync(): Promise<SyncResult> {
             // Push the audit log trail only, without modifying the entity table or collision renaming.
             try {
               const { error: auditError } = await supabase.from("audit_logs").upsert(toSnakeCase(log));
-              if (auditError) {
-                console.warn(`[Sync Push] Audit log push failed for cut-over model ${modelName}:${log.id}: ${auditError.message}`);
-              }
+              if (auditError) throw new Error(`Audit acknowledgement failed for ${log.id}: ${auditError.message}`);
             } catch (auditErr: any) {
-              console.warn(`[Sync Push] Audit log push exception for cut-over model:`, auditErr);
+              throw new Error(auditErr?.message || String(auditErr));
             }
             if (log.createdAt > lastProcessedTime) {
               lastProcessedTime = log.createdAt;
@@ -179,7 +314,7 @@ export async function pushSync(): Promise<SyncResult> {
               }
               throw new Error(`[Sync Push] Delete failed for ${config.table}:${log.entityId}: ${error.message}`);
             }
-          } else if ((log.action === "create" || log.action === "update") && log.payload) {
+          } else if ((log.action === "create" || log.action === "update") && log.payload && modelName) {
             let entityData: any;
             try {
               entityData = extractEntityData(JSON.parse(log.payload));
@@ -192,39 +327,42 @@ export async function pushSync(): Promise<SyncResult> {
               continue;
             }
 
-            const snakeData = toSnakeCase(entityData);
-            console.log(`[Sync Push] Upserting ${config.table}:${String(snakeData.id ?? log.entityId)}`);
-            const { error } = await supabase.from(config.table).upsert(snakeData, { onConflict: 'id' });
-            if (error) {
-              if (error.code === '23503' || error.message?.includes('foreign key')) {
-                console.warn(`[Sync Push] Holding ${config.table}:${log.entityId} (FK dep missing, will retry)`);
-                heldLogs.push(log);
-                continue;
-              }
-              if (error.code === '23505') {
-                console.warn(`[Sync Push] Unique constraint violation on ${config.table}:${log.entityId}. Resolving...`);
-                if (config.table === 'parties' && snakeData.party_name) {
-                  snakeData.party_name = `${snakeData.party_name} (Merge ${log.entityId.slice(-4)})`;
-                } else if (config.table === 'vehicles' && snakeData.vehicle_number) {
-                  snakeData.vehicle_number = `${snakeData.vehicle_number} (Merge ${log.entityId.slice(-4)})`;
-                } else if (config.table === 'suppliers' && snakeData.supplier_name) {
-                  snakeData.supplier_name = `${snakeData.supplier_name} (Merge ${log.entityId.slice(-4)})`;
-                } else if (config.table === 'employees' && snakeData.name) {
-                  snakeData.name = `${snakeData.name} (Merge ${log.entityId.slice(-4)})`;
-                } else if (config.table === 'materials' && snakeData.material_name) {
-                  snakeData.material_name = `${snakeData.material_name} (Merge ${log.entityId.slice(-4)})`;
-                } else if (config.table === 'weighbridge_tickets' && snakeData.ticket_number !== undefined && snakeData.ticket_number !== null) {
-                  const currentNum = typeof snakeData.ticket_number === 'number' ? snakeData.ticket_number : (parseInt(String(snakeData.ticket_number), 10) || 0);
-                  snakeData.ticket_number = currentNum + 900000;
-                } else if (config.table === 'outgoing_sales' && snakeData.serial_number) {
-                  snakeData.serial_number = null; // Drop conflicting auto-number
+            const resolved = await resolveUpsertEntityPayload(db, modelName, config, log.entityId, entityData);
+            if (!resolved.skipUpsert && resolved.data) {
+              const snakeData = toSnakeCase(resolved.data);
+              console.log(`[Sync Push] Upserting ${config.table}:${String(snakeData.id ?? log.entityId)}`);
+              const { error } = await supabase.from(config.table).upsert(snakeData, { onConflict: 'id' });
+              if (error) {
+                if (error.code === '23503' || error.message?.includes('foreign key')) {
+                  console.warn(`[Sync Push] Holding ${config.table}:${log.entityId} (FK dep missing, will retry)`);
+                  heldLogs.push(log);
+                  continue;
                 }
-                const { error: retryError } = await supabase.from(config.table).upsert(snakeData, { onConflict: 'id' });
-                if (retryError) {
-                  throw new Error(`[Sync Push] Upsert retry failed for ${config.table}:${log.entityId}: ${retryError.message}`);
+                if (error.code === '23505') {
+                  console.warn(`[Sync Push] Unique constraint violation on ${config.table}:${log.entityId}. Resolving...`);
+                  if (config.table === 'parties' && snakeData.party_name) {
+                    snakeData.party_name = `${snakeData.party_name} (Merge ${log.entityId.slice(-4)})`;
+                  } else if (config.table === 'vehicles' && snakeData.vehicle_number) {
+                    snakeData.vehicle_number = `${snakeData.vehicle_number} (Merge ${log.entityId.slice(-4)})`;
+                  } else if (config.table === 'suppliers' && snakeData.supplier_name) {
+                    snakeData.supplier_name = `${snakeData.supplier_name} (Merge ${log.entityId.slice(-4)})`;
+                  } else if (config.table === 'employees' && snakeData.name) {
+                    snakeData.name = `${snakeData.name} (Merge ${log.entityId.slice(-4)})`;
+                  } else if (config.table === 'materials' && snakeData.material_name) {
+                    snakeData.material_name = `${snakeData.material_name} (Merge ${log.entityId.slice(-4)})`;
+                  } else if (config.table === 'weighbridge_tickets' && snakeData.ticket_number !== undefined && snakeData.ticket_number !== null) {
+                    const currentNum = typeof snakeData.ticket_number === 'number' ? snakeData.ticket_number : (parseInt(String(snakeData.ticket_number), 10) || 0);
+                    snakeData.ticket_number = currentNum + 900000;
+                  } else if (config.table === 'outgoing_sales' && snakeData.serial_number) {
+                    snakeData.serial_number = null; // Drop conflicting auto-number
+                  }
+                  const { error: retryError } = await supabase.from(config.table).upsert(snakeData, { onConflict: 'id' });
+                  if (retryError) {
+                    throw new Error(`[Sync Push] Upsert retry failed for ${config.table}:${log.entityId}: ${retryError.message}`);
+                  }
+                } else {
+                  throw new Error(`[Sync Push] Upsert failed for ${config.table}:${log.entityId}: ${error.message}`);
                 }
-              } else {
-                throw new Error(`[Sync Push] Upsert failed for ${config.table}:${log.entityId}: ${error.message}`);
               }
             }
           }
@@ -232,11 +370,9 @@ export async function pushSync(): Promise<SyncResult> {
           // Push the audit log itself to Supabase so other PCs know about deletions
           try {
             const { error: auditError } = await supabase.from("audit_logs").upsert(toSnakeCase(log));
-            if (auditError) {
-              console.warn(`[Sync Push] Audit log push failed for ${log.id}: ${auditError.message}`);
-            }
+            if (auditError) throw new Error(`Audit acknowledgement failed for ${log.id}: ${auditError.message}`);
           } catch (auditErr: any) {
-            console.warn(`[Sync Push] Audit log push exception:`, auditErr);
+            throw new Error(auditErr?.message || String(auditErr));
           }
 
           if (log.createdAt > lastProcessedTime) {
@@ -280,21 +416,23 @@ export async function pushSync(): Promise<SyncResult> {
                 }
                 throw new Error(`Delete failed for ${config.table}:${log.entityId}: ${error.message}`);
               }
-            } else if ((log.action === "create" || log.action === "update") && log.payload) {
+            } else if ((log.action === "create" || log.action === "update") && log.payload && modelName) {
               const entityData = extractEntityData(JSON.parse(log.payload));
-              const snakeData = toSnakeCase(entityData);
-              const { error } = await supabase.from(config.table).upsert(snakeData, { onConflict: 'id' });
-              if (error) {
-                if (error.code === '23503' || error.message?.includes('foreign key')) {
-                  nextHeld.push(log);
-                  continue;
+              const resolved = await resolveUpsertEntityPayload(db, modelName, config, log.entityId, entityData);
+              if (!resolved.skipUpsert && resolved.data) {
+                const snakeData = toSnakeCase(resolved.data);
+                const { error } = await supabase.from(config.table).upsert(snakeData, { onConflict: 'id' });
+                if (error) {
+                  if (error.code === '23503' || error.message?.includes('foreign key')) {
+                    nextHeld.push(log);
+                    continue;
+                  }
+                  throw new Error(`Upsert failed for ${config.table}:${log.entityId}: ${error.message}`);
                 }
-                throw new Error(`Upsert failed for ${config.table}:${log.entityId}: ${error.message}`);
               }
             }
-            try {
-              await supabase.from("audit_logs").upsert(toSnakeCase(log));
-            } catch {}
+            const { error: auditError } = await supabase.from("audit_logs").upsert(toSnakeCase(log));
+            if (auditError) throw new Error(`Audit acknowledgement failed for ${log.id}: ${auditError.message}`);
             pushedCount++;
             if (log.createdAt > lastProcessedTime) {
               lastProcessedTime = log.createdAt;
@@ -310,11 +448,18 @@ export async function pushSync(): Promise<SyncResult> {
       if (currentHeld.length > 0) {
         skippedCount += currentHeld.length;
         for (const heldLog of currentHeld) {
-          if (heldLog.createdAt > lastProcessedTime) {
-            lastProcessedTime = heldLog.createdAt;
-          }
+          // A held deletion may have no live row for the direct-scan fallback.
+          // Keep its audit timestamp eligible for the next push instead of
+          // acknowledging it through a cursor that has passed it.
+          recordSkippedTime(heldLog.createdAt);
+          const heldModel = resolveSyncModel(heldLog.entityName);
+          errorsList.push({
+            table: heldModel ? SYNC_MODEL_CONFIG[heldModel].table : heldLog.entityName,
+            rowId: heldLog.entityId,
+            error: "Delivery not acknowledged; record remains pending for retry.",
+          });
         }
-        console.warn(`[Sync Push] ${currentHeld.length} logs remain held due to missing parent foreign keys. Cursor will advance past them to prevent deadlock.`);
+        console.warn(`[Sync Push] ${currentHeld.length} logs remain unacknowledged. Cursor retained for retry.`);
 
         _lastHeldLogs = currentHeld.map((log: any) => {
           const heldModelName = resolveSyncModel(log.entityName);
@@ -323,7 +468,7 @@ export async function pushSync(): Promise<SyncResult> {
             table: heldConfig?.table || log.entityName,
             entityId: log.entityId,
             action: log.action,
-            reason: `Missing parent FK — parent record not found in Supabase`,
+            reason: `Delivery not acknowledged after retries`,
             createdAt: log.createdAt?.toISOString?.() || String(log.createdAt),
           };
         });
@@ -332,25 +477,89 @@ export async function pushSync(): Promise<SyncResult> {
       }
 
       // Event, ledger, and inventory projections
+      const remappedStockIds = new Map<string, string>();
       for (const modelName of DIRECT_PUSH_MODELS) {
         if (!isLegacyPushMutationEnabled(modelName)) continue;
         const config = SYNC_MODEL_CONFIG[modelName];
         if (!config) continue;
         try {
           const delegate = (db as any)[config.delegate];
-          const rows = await delegate.findMany({
-            where: { [config.timeField]: { gt: syncState.lastSyncedAt } },
-            orderBy: { [config.timeField]: "asc" },
-          });
+          const rows = await findLegacyRowsAfter(delegate, config.timeField, syncState.lastSyncedAt);
 
           for (const row of rows as Record<string, unknown>[]) {
             try {
-              const snakeData = toSnakeCase(row);
+              const snakeData = toSnakeCase(filterScalarColumns(modelName, row));
+              if (
+                config.table === 'inventory_transactions' &&
+                typeof snakeData.stock_id === 'string' &&
+                remappedStockIds.has(snakeData.stock_id)
+              ) {
+                snakeData.stock_id = remappedStockIds.get(snakeData.stock_id);
+              }
               console.log(`[Sync Push] Upserting projection ${config.table}:${String(snakeData.id)}`);
               const { error } = await supabase
                 .from(config.table)
                 .upsert(snakeData, { onConflict: 'id' });
               if (error) {
+                if (
+                  config.table === 'inventory_stock' &&
+                  (error.code === '23505' || error.message?.includes('inventory_stock_material_name_key')) &&
+                  snakeData.material_name
+                ) {
+                  const { data: remoteStock, error: fetchStockErr } = await supabase
+                    .from('inventory_stock')
+                    .select('id, unit, quantity, last_updated')
+                    .eq('material_name', String(snakeData.material_name))
+                    .maybeSingle();
+                  if (!fetchStockErr && remoteStock && remoteStock.id !== snakeData.id) {
+                    const localId = String(snakeData.id);
+                    const remoteId = String(remoteStock.id);
+                    const mergedQuantity = Number(remoteStock.quantity || 0) + Number(snakeData.quantity || 0);
+                    const { error: mergeUpdateErr } = await supabase
+                      .from('inventory_stock')
+                      .update({
+                        quantity: mergedQuantity,
+                        last_updated: snakeData.last_updated,
+                      })
+                      .eq('id', remoteId);
+                    if (mergeUpdateErr) {
+                      throw new Error(`[Sync Push] Projection merge update failed for ${config.table}:${remoteId}: ${mergeUpdateErr.message}`);
+                    }
+                    remappedStockIds.set(localId, remoteId);
+                    await db.$transaction(async (tx) => {
+                      await tx.inventoryStock.update({
+                        where: { id: localId },
+                        data: { materialName: `${String(snakeData.material_name)}__merge_${localId}` },
+                      });
+                      await tx.inventoryStock.upsert({
+                        where: { id: remoteId },
+                        update: {
+                          materialName: String(snakeData.material_name),
+                          unit: String(remoteStock.unit || snakeData.unit || 'TONS'),
+                          quantity: mergedQuantity,
+                          lastUpdated: new Date(String(snakeData.last_updated || new Date().toISOString())),
+                        },
+                        create: {
+                          id: remoteId,
+                          materialName: String(snakeData.material_name),
+                          unit: String(remoteStock.unit || snakeData.unit || 'TONS'),
+                          quantity: mergedQuantity,
+                          lastUpdated: new Date(String(snakeData.last_updated || new Date().toISOString())),
+                        },
+                      });
+                      await tx.inventoryTransaction.updateMany({
+                        where: { stockId: localId },
+                        data: { stockId: remoteId },
+                      });
+                      await tx.inventoryStock.delete({ where: { id: localId } });
+                    });
+                    console.log(`[Sync Push] Merged inventory_stock "${String(snakeData.material_name)}" (${localId} -> ${remoteId}, qty=${mergedQuantity})`);
+                    const rowDate = getRowTimestamp(row, config.timeField);
+                    if (rowDate > lastProcessedTime) lastProcessedTime = rowDate;
+                    pushedCount++;
+                    continue;
+                  }
+                }
                 throw new Error(`[Sync Push] Projection upsert failed for ${config.table}:${String(snakeData.id)}: ${error.message}`);
               }
               const rowDate = getRowTimestamp(row, config.timeField);
@@ -372,6 +581,7 @@ export async function pushSync(): Promise<SyncResult> {
           }
         } catch (projModelErr: any) {
           console.error(`[Sync Push] Projection model fetch/push failed for ${config.table}:`, projModelErr);
+          recordSkippedTime(new Date(syncState.lastSyncedAt.getTime() + 1));
           errorsList.push({
             table: config.table,
             error: projModelErr?.message || String(projModelErr),
@@ -406,10 +616,6 @@ export async function pushSync(): Promise<SyncResult> {
         }
       });
 
-      purgeOldSupabaseData().catch((e) =>
-        console.warn("[Retention] Background purge failed:", e?.message)
-      );
-
       return {
         pushed: pushedCount,
         pulled: pulledCount,
@@ -423,9 +629,10 @@ export async function pushSync(): Promise<SyncResult> {
       errorsList.push({ table: "global", error: topErrorMsg });
 
       try {
-        await db.syncState.update({
+        await db.syncState.upsert({
           where: { id: "default" },
-          data: { status: "ERROR", lastError: topErrorMsg }
+          update: { status: "ERROR", lastError: topErrorMsg },
+          create: { id: "default", lastSyncedAt: new Date(0), status: "ERROR", lastError: topErrorMsg },
         });
       } catch (dbErr) {
         console.error("[Sync Push] Failed to update syncState on error:", dbErr);
@@ -450,9 +657,11 @@ export async function pullSync(): Promise<SyncResult> {
     const errorsList: SyncErrorItem[] = [];
 
     const db = await getDb();
-    const supabase = createSyncClient();
+    const supabase = await createSyncClient();
 
     try {
+      await verifyQuarrySiteLock(db, supabase);
+
       // 1. Get pull state
       let pullState = await db.syncState.findUnique({ where: { id: "pull_state" } });
       if (!pullState) {
@@ -505,6 +714,7 @@ export async function pullSync(): Promise<SyncResult> {
               if (logDate > lastProcessedTime) lastProcessedTime = logDate;
             } catch (rowDelErr: any) {
               console.warn(`[Sync Pull] Exception processing delete log:`, rowDelErr);
+              errorsList.push({ table: "audit_logs", rowId: log?.id, error: rowDelErr?.message || String(rowDelErr) });
               skippedCount++;
             }
           }
@@ -526,7 +736,7 @@ export async function pullSync(): Promise<SyncResult> {
         try {
           const { data: rows, error: rowsError } = await supabase
             .from(config.table)
-            .select('*')
+            .select(syncReadProjection(config.table))
             .gt(config.timeColumn, pullState.lastSyncedAt.toISOString())
             .order(config.timeColumn, { ascending: true });
 
@@ -539,7 +749,7 @@ export async function pullSync(): Promise<SyncResult> {
 
           if (rows && rows.length > 0) {
             console.log(`[Sync Pull] Fetched ${rows.length} rows for ${config.table}`);
-            for (const row of rows) {
+            for (const row of syncResponseRows(rows)) {
               try {
                 const camelRow = toCamelCase(row);
                 const delegate = (db as any)[config.delegate];
@@ -573,6 +783,38 @@ export async function pullSync(): Promise<SyncResult> {
                         }
                       } catch (matErr: any) {
                         console.warn(`[Sync Pull] Material merge fallback failed: ${matErr?.message}`);
+                      }
+                    }
+
+                    if (config.table === 'inventory_stock' && camelRow.materialName) {
+                      try {
+                        const existing = await delegate.findUnique({ where: { materialName: camelRow.materialName } });
+                        if (existing && existing.id !== camelRow.id) {
+                          const tempName = `${String(camelRow.materialName)}__merge_${existing.id}`;
+                          await db.$transaction(async (tx) => {
+                            await tx.inventoryStock.update({
+                              where: { id: existing.id },
+                              data: { materialName: tempName },
+                            });
+                            await tx.inventoryStock.upsert({
+                              where: { id: camelRow.id },
+                              update: camelRow,
+                              create: camelRow,
+                            });
+                            await tx.inventoryTransaction.updateMany({
+                              where: { stockId: existing.id },
+                              data: { stockId: camelRow.id },
+                            });
+                            await tx.inventoryStock.delete({ where: { id: existing.id } });
+                          });
+                          console.log(`[Sync Pull] InventoryStock "${camelRow.materialName}" (${existing.id} -> ${camelRow.id}) merged cleanly.`);
+                          pulledCount++;
+                          const rowDate = getRowTimestamp(camelRow, config.timeField);
+                          if (rowDate > lastProcessedTime) lastProcessedTime = rowDate;
+                          continue;
+                        }
+                      } catch (invErr: any) {
+                        console.warn(`[Sync Pull] InventoryStock merge fallback failed: ${invErr?.message}`);
                       }
                     }
 
@@ -670,7 +912,10 @@ export async function pullSync(): Promise<SyncResult> {
       const SAFETY_WINDOW_MS = 0;
       let finalPullCursor = pullState.lastSyncedAt;
 
-      if (lastProcessedTime > pullState.lastSyncedAt) {
+      // One cursor covers every legacy table and deletion marker. A failed
+      // fetch can hide rows of unknown age, so no newer global watermark is safe.
+      // Successful idempotent upserts may repeat until the failed work recovers.
+      if (errorsList.length === 0 && lastProcessedTime > pullState.lastSyncedAt) {
         finalPullCursor = new Date(Math.max(pullState.lastSyncedAt.getTime(), lastProcessedTime.getTime() - SAFETY_WINDOW_MS));
       }
 
@@ -696,9 +941,10 @@ export async function pullSync(): Promise<SyncResult> {
       errorsList.push({ table: "global", error: topErrorMsg });
 
       try {
-        await db.syncState.update({
+        await db.syncState.upsert({
           where: { id: "pull_state" },
-          data: { status: "ERROR", lastError: topErrorMsg }
+          update: { status: "ERROR", lastError: topErrorMsg },
+          create: { id: "pull_state", lastSyncedAt: new Date(0), status: "ERROR", lastError: topErrorMsg },
         });
       } catch (dbErr) {
         console.error("[Sync Pull] Failed to update pull syncState on error:", dbErr);
@@ -721,17 +967,18 @@ export async function getSyncStatus() {
   const pullState = await db.syncState.findUnique({ where: { id: "pull_state" } });
   
   const pushCursor = pushState?.lastSyncedAt || new Date(0);
-  const [auditCount, outboxPending, ...projectionCounts] = await Promise.all([
-    db.auditLog.count({ where: { createdAt: { gt: pushCursor } } }),
-    db.syncOutboxEvent.count({ where: { status: { in: ["PENDING", "SENDING"] } } }),
+  const [auditRows, outboxEvents, ...projectionRows] = await Promise.all([
+    findLegacyRowsAfter(db.auditLog, "createdAt", pushCursor, {}, true),
+    db.syncOutboxEvent.findMany({ where: { status: { in: ["PENDING", "SENDING"] } }, select: { entityType: true } }),
     ...DIRECT_PUSH_MODELS.map((modelName) => {
+      if (!isLegacyPushMutationEnabled(modelName)) return Promise.resolve([]);
       const config = SYNC_MODEL_CONFIG[modelName];
-      return (db as any)[config.delegate].count({
-        where: { [config.timeField]: { gt: pushCursor } },
-      }) as Promise<number>;
+      return findLegacyRowsAfter((db as any)[config.delegate], config.timeField, pushCursor, {}, true);
     }),
   ]);
-  const pendingCount = auditCount + outboxPending + projectionCounts.reduce((total, count) => total + count, 0);
+  const activeOutboxCount = outboxEvents.filter(event => isActiveOutboxEntity(event.entityType)).length;
+  const parkedOutboxCount = outboxEvents.length - activeOutboxCount;
+  const pendingCount = auditRows.length + activeOutboxCount + projectionRows.reduce((total, rows) => total + rows.length, 0);
 
   return {
     lastSyncedAt: pushState?.lastSyncedAt || null,
@@ -740,49 +987,23 @@ export async function getSyncStatus() {
             pushState?.status === "PARTIAL_SUCCESS" || pullState?.status === "PARTIAL_SUCCESS" ? "PARTIAL_SUCCESS" :
             pushState?.status === "SYNCING" || pullState?.status === "SYNCING" ? "SYNCING" : "IDLE",
     lastError: pushState?.lastError || pullState?.lastError || null,
-    pendingCount
+    pendingCount,
+    parkedOutboxCount,
   };
 }
 
 // ---------- Data Retention ----------
 
-const RETENTION_POLICY: { table: string; days: number }[] = [
-  { table: "audit_logs",              days: 3  },
-  { table: "financial_events",        days: 30 },
-  { table: "ledger_entries",          days: 30 },
-  { table: "inventory_transactions",  days: 30 },
-];
-
-export async function purgeOldSupabaseData(): Promise<{ purged: Record<string, number> }> {
-  const supabase = createSyncClient();
-  const purged: Record<string, number> = {};
-
-  for (const { table, days } of RETENTION_POLICY) {
-    try {
-      const cutoff = new Date();
-      cutoff.setDate(cutoff.getDate() - days);
-
-      const { count, error } = await supabase
-        .from(table as any)
-        .delete({ count: "exact" })
-        .lt("created_at", cutoff.toISOString());
-
-      if (error) {
-        console.warn(`[Retention] Failed to purge ${table}: ${error.message}`);
-        purged[table] = 0;
-      } else {
-        purged[table] = count ?? 0;
-        if (count && count > 0) {
-          console.log(`[Retention] Purged ${count} old rows from ${table}`);
-        }
-      }
-    } catch (e: any) {
-      console.warn(`[Retention] Error purging ${table}: ${e?.message}`);
-      purged[table] = 0;
-    }
-  }
-
-  return { purged };
+export async function purgeOldSupabaseData() {
+  // Compatibility entry point is fail-closed. Ordinary sync never deletes
+  // history by age. A future maintenance policy needs explicit review of
+  // offline clients, archival and recovery before any cleanup can run.
+  return {
+    success: false as const,
+    code: "RETENTION_POLICY_REQUIRED" as const,
+    message: "Age-based cloud cleanup is paused. No records were deleted. A reviewed retention and recovery policy is required before cleanup.",
+    purged: {} as Record<string, number>,
+  };
 }
 
 // ---------- Force Push All Tables (RETIRED) ----------
@@ -822,7 +1043,7 @@ export interface SupabaseStorageStats {
 }
 
 export async function getSupabaseStorageStats(): Promise<SupabaseStorageStats> {
-  const supabase = createSyncClient();
+  const supabase = await createSyncClient();
   const FREE_TIER_LIMIT_MB = 500;
 
   const { data: rpcData, error: rpcError } = await supabase.rpc("get_table_sizes");
@@ -866,7 +1087,7 @@ export async function getSupabaseStorageStats(): Promise<SupabaseStorageStats> {
     try {
       const { count, error } = await supabase
         .from(table as any)
-        .select("*", { count: "exact", head: true });
+        .select(syncReadProjection(table), { count: "exact", head: true });
 
       const rowCount = error ? 0 : (count ?? 0);
       const rowSize = ROW_SIZE_ESTIMATES[table] ?? DEFAULT_ROW_SIZE;
@@ -903,7 +1124,8 @@ export async function getDetailedSyncStatus() {
     models: health.models.map((m) => ({
       name: m.name,
       table: m.table,
-      pendingCount: m.pendingLegacyCount + m.outboxPendingCount,
+      pendingCount: m.pendingLegacyCount + (m.deliveryMode === "outbox" ? m.outboxPendingCount : 0),
+      parkedOutboxCount: m.deliveryMode === "outbox" ? 0 : m.outboxPendingCount,
       deliveryMode: m.deliveryMode,
       lastError: null,
       status: m.status,
@@ -930,7 +1152,7 @@ export async function checkRestoreEligibility(): Promise<{
   warnings: string[];
 }> {
   const db = await getDb();
-  const supabase = createSyncClient();
+  const supabase = await createSyncClient();
 
   let localRecordCount = 0;
   const keyDelegates: (keyof typeof SYNC_MODEL_CONFIG)[] = [
@@ -956,7 +1178,7 @@ export async function checkRestoreEligibility(): Promise<{
     try {
       const { count, error } = await supabase
         .from(config.table)
-        .select("*", { count: "exact", head: true });
+        .select(syncReadProjection(config.table), { count: "exact", head: true });
 
       if (error) {
         warnings.push(`Could not check ${config.table}: ${error.message}`);
@@ -990,39 +1212,6 @@ export async function checkRestoreEligibility(): Promise<{
     hasExistingData,
     warnings,
   };
-}
-
-async function fetchAllRows(
-  supabase: ReturnType<typeof createSyncClient>,
-  table: string,
-  timeColumn: string
-): Promise<{ rows: any[]; error: string | null }> {
-  const PAGE_SIZE = 1000;
-  const allRows: any[] = [];
-  let offset = 0;
-  let hasMore = true;
-
-  while (hasMore) {
-    const { data, error } = await supabase
-      .from(table)
-      .select("*")
-      .order(timeColumn, { ascending: true })
-      .range(offset, offset + PAGE_SIZE - 1);
-
-    if (error) {
-      return { rows: allRows, error: `Fetch failed at offset ${offset}: ${error.message}` };
-    }
-
-    if (data && data.length > 0) {
-      allRows.push(...data);
-      offset += data.length;
-      hasMore = data.length === PAGE_SIZE;
-    } else {
-      hasMore = false;
-    }
-  }
-
-  return { rows: allRows, error: null };
 }
 
 /**

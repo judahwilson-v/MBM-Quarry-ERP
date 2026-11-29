@@ -5,6 +5,8 @@ type AuditInput = {
   entityId: string;
   action: "create" | "update" | "delete";
   role?: string;
+  actorUserId?: string | null;
+  actorName?: string | null;
   before?: unknown;
   after?: unknown;
   reason?: string | null;
@@ -13,11 +15,13 @@ type AuditInput = {
 type AuditClient = Pick<PrismaClient, "auditLog"> | Prisma.TransactionClient;
 
 export async function writeAuditEvent(db: AuditClient, input: AuditInput) {
-  await db.auditLog.create({
+  return db.auditLog.create({
     data: {
       entityName: input.entityName,
       entityId: input.entityId,
       action: input.action,
+      actorUserId: input.actorUserId ?? null,
+      actorName: input.actorName ?? input.role ?? null,
       payload: JSON.stringify({
         role: input.role ?? null,
         before: input.before ?? null,
